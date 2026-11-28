@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "sources": [
+    {
+      "id": "superpowers",
+      "repository": "obra/superpowers",
+      "revision": "22f0b463e7a5e579904dd6211a520321035526f7",
+      "archive": "vendor/superpowers.zip",
+      "sha256": "211294b8df6ce0362068fd9e783fb9e8418721124fd7855ffe4067c9e802cb9b",
+      "size": 700239,
+      "license": "MIT",
+      "summary": "Software development workflows from design and planning through test-driven work, review, and branch completion."
+    },
+    {
+      "id": "matt-pocock",
+      "repository": "mattpocock/skills",
+      "revision": "bbadaa631c37af594e5a05c9cefacd9956136b18",
+      "archive": "vendor/matt-pocock.zip",
+      "sha256": "1e7ed2a776b21392c2b253d786d8c76c523f51f3185e5a15b47d038242d9c722",
+      "size": 405796,
+      "license": "MIT",
+      "summary": "Engineering and productivity skills covering requirement interviews, domain modeling, issue triage, implementation, and handoff."
+    },
+    {
+      "id": "openspec",
+      "repository": "Fission-AI/OpenSpec",
+      "revision": "dff0188f8bfb526cd19390331fc3dfb10381fb88",
+      "archive": "vendor/openspec.zip",
+      "sha256": "9d551feda704a69882bb8fd7b3b78b219c3b49e2f206142e8cd142f710dbdce4",
+      "size": 4349323,
+      "license": "MIT",
+      "summary": "Specification lifecycle CLI, schemas, agent profiles, change proposals, validation, and archives."
+    },
+    {
+      "id": "spec-kit",
+      "repository": "github/spec-kit",
+      "revision": "f2010547121b3351e4923fe467205079e4593a32",
+      "archive": "vendor/spec-kit.zip",
+      "sha256": "c74b3cff33e03451cbfea4a82922c5064e8eb90aaee23ce686a2794bd1e9f153",
+      "size": 6402221,
+      "license": "MIT",
+      "summary": "Spec-driven development CLI, workflow runtime, command templates, integrations, extensions, and review gates."
+    },
+    {
+      "id": "gsd",
+      "repository": "open-gsd/gsd-core",
+      "revision": "7356d81d7de96c80e968f471279a47b4c5ff3642",
+      "archive": "vendor/gsd.zip",
+      "sha256": "7ddfc7894ce60831f99b1cf962a54c06d74fc0910033011f2271830dfa72afb7",
+      "size": 24270096,
+      "license": "MIT",
+      "summary": "Project planning and recovery workflows, phase and milestone management, CLI, hooks, and MCP tooling."
+    },
+    {
+      "id": "bmad-game-dev",
+      "repository": "bmad-code-org/bmad-module-game-dev-studio",
+      "revision": "ff8870955203e1665f4bf75a64049078e6d4080c",
+      "archive": "vendor/bmad-game-dev.zip",
+      "sha256": "2d7d7ccac74886a038784e6aa68026e0a54f65a1bb2d20d633619c325ed34fd1",
+      "size": 1113952,
+      "license": "MIT",
+      "summary": "Game development agents and workflows for game design, production, engine-aware QA, and playtesting."
+    },
+    {
+      "id": "ponytail",
+      "repository": "DietrichGebert/ponytail",
+      "revision": "ebd8654c2c627f721eb8f9c0d1bd4090a29f9e10",
+      "archive": "vendor/ponytail.zip",
+      "sha256": "75d6c82af043bfcbdcce78afec5f13c68feb02d876e7ed900eabef61ba1cdcb2",
+      "size": 11050959,
+      "license": "MIT",
+      "summary": "Implementation simplicity, code review, audit, debt tracking, benchmarking, and host-specific integrations."
+    },
+    {
+      "id": "skillrouter",
+      "repository": "404kidwiz/skillrouter",
+      "revision": "b6371edd30335b23823c46199e5afecede5baaa6",
+      "archive": "vendor/skillrouter.zip",
+      "sha256": "c3a592df6ca51ddf7e890b67061333834632b9cea4f42d67c710a9c02ff39eb6",
+      "size": 2341134,
+      "license": "MIT",
+      "summary": "Local skill index, MCP search and reading, host adapters, and optional prompt-time routing."
+    },
+    {
+      "id": "bmad-method",
+      "repository": "bmad-code-org/BMAD-METHOD",
+      "revision": "bab9082c3e884e0d72c759bcd1a6d90bcc01be84",
+      "archive": "vendor/bmad-method.zip",
+      "sha256": "d8f0536497989c97df4a5bbc76faa6aa30c2b96f9200fec44baee6f7ef9de4ad",
+      "size": 3434625,
+      "license": "MIT",
+      "summary": "Stable BMad Method 6.12.4 source and dependency for the Game Dev Studio workflows."
+    }
+  ]
+}
