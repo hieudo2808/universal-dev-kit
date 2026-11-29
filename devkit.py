@@ -132,6 +132,8 @@ def _parser() -> argparse.ArgumentParser:
                                     choices=("mcp", "plugin", "cli", "skill"),
                                     dest="kinds")
             capability.add_argument("--limit", type=int, default=5)
+            capability.add_argument("--requirement", action="append", default=[],
+                                    help="Task requirement or affected capability. Repeat as needed.")
         elif name == "read-skill":
             capability.add_argument("reference")
     hook = commands.add_parser("hook", help=argparse.SUPPRESS)

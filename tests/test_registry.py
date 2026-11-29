@@ -26,9 +26,9 @@ class RegistryTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="UDK registry test ")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.home = self.root / "home"
-        self.project = self.root / "project"
+        self.project = (self.root / "project").resolve()
         self.home.mkdir()
         self.project.mkdir()
 

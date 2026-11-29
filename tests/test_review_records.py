@@ -12,7 +12,7 @@ class ReviewRecordTests(unittest.TestCase):
     def setUp(self):
         scope = tempfile.TemporaryDirectory(prefix="udk-review-record-")
         self.addCleanup(scope.cleanup)
-        self.root = Path(scope.name, "project")
+        self.root = Path(scope.name, "project").resolve()
         self.root.mkdir()
         self.git("init", "-q")
         (self.root / "app.txt").write_text("original", encoding="utf-8")

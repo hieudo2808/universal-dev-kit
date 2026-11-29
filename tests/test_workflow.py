@@ -13,7 +13,7 @@ class WorkflowTests(unittest.TestCase):
     def setUp(self):
         scope = tempfile.TemporaryDirectory(prefix="udk-workflow-")
         self.addCleanup(scope.cleanup)
-        self.root = Path(scope.name, "project")
+        self.root = Path(scope.name, "project").resolve()
         self.root.mkdir()
         self.git("init", "-q")
         self.app = self.root / "app.txt"

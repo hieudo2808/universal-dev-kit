@@ -598,7 +598,7 @@ def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugi
                 conflict = None
         ambiguous = bool(conflict and query.casefold() != entry["id"].casefold() and entry["id"] not in preferred)
         if entry["status"] == "missing":
-            state = "configured"
+            state = "missing"
         elif entry["availability"].get("ok") and host_ok:
             state = "host-available"
         elif entry["availability"].get("ok"):
@@ -620,17 +620,14 @@ def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugi
     priority = {"mcp": 4, "plugin": 3, "cli": 2, "skill": 1}
     ordering = lambda item: (-(item.get("requirement_overlap", 0) if requirements else 0),
                              -item["score"], -priority[item["kind"]], item["id"])
+    candidates.sort(key=ordering)
+    unavailable.sort(key=ordering)
     if requirements:
         matched = [item for item in candidates if item["requirement_match"]]
         project_candidates = [item for item in matched if item["source"].startswith("project-")]
-        if project_candidates:
-            selected = sorted(project_candidates, key=ordering)[:1]
-        else:
-            selected = candidates[:1]
+        selected = (project_candidates or candidates)[:1]
     else:
         selected = candidates[:1]
-    candidates.sort(key=ordering)
-    unavailable.sort(key=ordering)
     return {
         "backend": CAPABILITY_BACKEND,
         "query": query,
@@ -640,7 +637,7 @@ def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugi
         "profile": profile,
         "selected": selected,
         "candidates": candidates[:limit] + unavailable[:limit],
-        "fallbacks": candidates[1:limit],
+        "fallbacks": [item for item in candidates if not selected or item["id"] != selected[0]["id"]][:limit],
         "unavailable": unavailable[:limit],
         "conflicts": listing.get("conflicts", []),
         "warnings": listing.get("warnings", []),

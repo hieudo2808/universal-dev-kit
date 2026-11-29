@@ -34,7 +34,7 @@ def make_kit(root: Path) -> None:
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="udk adapter path ")
-        self.root = Path(self.temp.name) / "project with spaces"
+        self.root = (Path(self.temp.name) / "project with spaces").resolve()
         self.root.mkdir()
         self.kit = Path(self.temp.name) / "kit"
         make_kit(self.kit)
