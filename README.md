@@ -2,8 +2,9 @@
 
 Một repo Git cho **Codex, Claude Code và Google Antigravity IDE**. Ba app dùng cùng
 đặc tả, trạng thái task và bằng chứng kiểm chứng khi mở cùng project và worktree.
-Kit dùng Python chuẩn và Git. Chín bản nguồn đầy đủ đã nằm trong repo, ghim theo
-commit và SHA-256. Các lệnh của kit chạy offline sau khi clone.
+Kit dùng Python chuẩn và Git. Chín bản nguồn đầy đủ nằm trực tiếp trong
+[vendor/](vendor/), ghim theo commit và SHA-256 của từng cây source. Clone xong
+có thể đọc và tìm kiếm ngay trên đĩa hoặc duyệt file trên GitHub.
 
 ## Bắt đầu trên Windows
 
@@ -83,14 +84,14 @@ python devkit.py route unity
 python devkit.py skills matt-pocock
 python devkit.py skill matt-pocock grilling
 python devkit.py assets gsd --kind workflow
-python devkit.py unpack spec-kit 'E:\scratch\spec-kit-source'
 ~~~
 
 Kit tự tạo cấu trúc đặc tả theo OpenSpec và điều phối qua một skill chung.
 Lệnh `route` nối nguồn của Superpowers, Matt Pocock, Ponytail, Spec Kit,
-GSD, BMad và SkillRouter vào từng bước. Lệnh `assets` và `unpack` cho phép tra
-cứu toàn bộ workflow, script, hook, CLI và tài liệu upstream ngoài các tuyến
-mặc định. Skill gốc vẫn nằm trong gói nguồn để có thể xem khi cần.
+GSD, BMad và SkillRouter vào từng bước. Duyệt toàn bộ workflow, script, hook,
+CLI và tài liệu upstream trực tiếp dưới [vendor/](vendor/), hoặc dùng `assets`
+để liệt kê theo loại. Ví dụ, nội dung skill `grilling` nằm ở
+[vendor/matt-pocock/skills/productivity/grilling/SKILL.md](vendor/matt-pocock/skills/productivity/grilling/SKILL.md).
 
 CLI và dịch vụ tùy chọn của upstream có thể cần runtime hoặc dependency riêng
 khi bạn chạy chúng. `route discover` chỉ dẫn tới tài liệu SkillRouter.

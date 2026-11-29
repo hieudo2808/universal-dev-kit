@@ -12,7 +12,7 @@ def make_kit(root: Path) -> None:
     (root / "vendor").mkdir()
     for name, text in {
         "devkit.py": "print('devkit')\n",
-        "sources.lock.json": json.dumps({"schema": 1, "sources": []}),
+        "sources.lock.json": json.dumps({"schema": 2, "sources": []}),
         "THIRD_PARTY_NOTICES.md": "# Notices\n",
         "templates/SKILL.md": "---\nname: universal-dev-kit\ndescription: shared workflow\n---\n",
         "templates/CLAUDE-SKILL.md": "---\nname: universal-dev-kit\ndescription: shared workflow\n---\n",

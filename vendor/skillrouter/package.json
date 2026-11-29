@@ -1,0 +1,63 @@
+{
+  "name": "skillrouter",
+  "version": "0.2.0-beta.1",
+  "description": "Keep a huge agent-skill library without the context bloat: a small preloaded core, one MCP router for the rest, prompt-time hints, and usage logs to tune it. Works with Claude Code, Codex, Cursor, Gemini CLI and OpenCode.",
+  "license": "MIT",
+  "repository": "github:404kidwiz/skillrouter",
+  "type": "module",
+  "bin": {
+    "skillrouter": "dist/src/cli.js"
+  },
+  "files": [
+    "dist/src",
+    "skills",
+    "hooks",
+    ".claude-plugin",
+    ".mcp.json",
+    "npm-shrinkwrap.json",
+    "eval",
+    "README.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node scripts/test.mjs",
+    "prepublishOnly": "npm run check:release && npm run build",
+    "prepare": "tsc -p tsconfig.json",
+    "check:release": "node scripts/check-release.mjs",
+    "smoke:release": "npm run build && node scripts/check-release.mjs && node scripts/smoke-release.mjs",
+    "smoke:reliability": "npm run build && bash scripts/smoke-reliability.sh"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0",
+    "@huggingface/transformers": "^4.3.1"
+  },
+  "keywords": [
+    "agent-skills",
+    "skills",
+    "claude-code",
+    "codex",
+    "cursor",
+    "mcp",
+    "context-window",
+    "tokens"
+  ],
+  "peerDependencies": {
+    "@huggingface/transformers": "^4.3.1"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/transformers": {
+      "optional": true
+    }
+  }
+}

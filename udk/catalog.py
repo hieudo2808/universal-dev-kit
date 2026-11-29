@@ -1,12 +1,10 @@
-"""Inspect and extract pinned upstream source without downloading dependencies."""
+"""Read pinned upstream sources directly from the vendor directory."""
 
 import hashlib
 import json
+import re
 import shutil
-import stat
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
-from zipfile import BadZipFile, ZipFile
 
 
 class CatalogError(Exception):
@@ -16,65 +14,65 @@ class CatalogError(Exception):
 def sources(kit: Path) -> list[dict]:
     try:
         lock = json.loads((kit / "sources.lock.json").read_text(encoding="utf-8"))
+        if lock["schema"] != 2 or not isinstance(lock["sources"], list):
+            raise ValueError("unsupported source index")
         return lock["sources"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise CatalogError(f"Cannot read the bundled source index: {exc}") from exc
 
 
-def _archive(kit: Path, source: dict) -> Path:
-    archive = (kit / source["archive"]).resolve()
-    if not archive.is_relative_to(kit.resolve() / "vendor"):
-        raise CatalogError(f"Invalid archive location for {source['id']}.")
-    if not archive.is_file():
-        raise CatalogError(f"Bundled archive is missing for {source['id']}.")
-    return archive
+def _selected(kit: Path, source_id: str | None) -> list[dict]:
+    entries = sources(kit)
+    if source_id is None:
+        return entries
+    matches = [source for source in entries if source["id"] == source_id]
+    if len(matches) != 1:
+        raise CatalogError(f"Unknown or ambiguous source: {source_id}. Run the sources command.")
+    return matches
 
 
-def _source(kit: Path, source_id: str) -> dict:
-    for source in sources(kit):
-        if source["id"] == source_id:
-            return source
-    raise CatalogError(f"Unknown source: {source_id}. Run the sources command.")
+def _directory(kit: Path, source: dict) -> Path:
+    source_id = source["id"]
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", source_id) or source["directory"] != f"vendor/{source_id}":
+        raise CatalogError(f"Invalid directory location for {source_id}.")
+    directory = kit.resolve() / source["directory"]
+    if not directory.is_dir() or directory.resolve() != directory:
+        raise CatalogError(f"Bundled source directory is missing or linked: {source_id}.")
+    return directory
+
+
+def _files(directory: Path) -> dict[str, Path]:
+    files = {}
+    for path in directory.rglob("*"):
+        relative = path.relative_to(directory).as_posix()
+        if path.is_symlink():
+            raise CatalogError(f"Unexpected link in {directory.name}: {relative}")
+        if path.is_file():
+            files[relative] = path
+    return dict(sorted(files.items()))
+
+
+def source_digest(files: dict[str, Path]) -> str:
+    digest = hashlib.sha256()
+    for relative, path in files.items():
+        digest.update(relative.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def verified_files(kit: Path, source: dict) -> dict[str, Path]:
+    directory = _directory(kit, source)
+    files = _files(directory)
+    if len(files) != source["files"] or source_digest(files) != source["sha256"]:
+        raise CatalogError(f"Source tree integrity check failed for {source['id']}.")
+    return files
 
 
 def check_sources(kit: Path, source_id: str | None = None) -> list[str]:
-    selected = [_source(kit, source_id)] if source_id else sources(kit)
+    selected = _selected(kit, source_id)
     for source in selected:
-        archive = _archive(kit, source)
-        checksum = hashlib.sha256()
-        with archive.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                checksum.update(block)
-        if archive.stat().st_size != source["size"] or checksum.hexdigest() != source["sha256"]:
-            raise CatalogError(f"Integrity check failed for {source['id']}.")
-        with ZipFile(archive) as bundle:
-            bad_member = bundle.testzip()
-        if bad_member:
-            raise CatalogError(f"ZIP member failed integrity check in {source['id']}: {bad_member}")
+        verified_files(kit, source)
     return [source["id"] for source in selected]
-
-
-def _members(bundle: ZipFile) -> dict:
-    members = {}
-    seen = set()
-    prefixes = set()
-    for entry in bundle.infolist():
-        raw_parts = entry.filename.rstrip("/").split("/")
-        if any(not part or part in {".", ".."} or "\\" in part or ":" in part for part in raw_parts):
-            raise CatalogError(f"Unsafe archive path: {entry.filename}")
-        prefixes.add(raw_parts[0])
-        if len(raw_parts) == 1:
-            if not entry.is_dir():
-                raise CatalogError("Archive contains a file at its root.")
-            continue
-        path = PurePosixPath(*raw_parts[1:]).as_posix()
-        if path.casefold() in seen:
-            raise CatalogError(f"Duplicate archive path: {path}")
-        seen.add(path.casefold())
-        members[path] = entry
-    if len(prefixes) != 1:
-        raise CatalogError("Archive does not have a single upstream root.")
-    return members
 
 
 def _kind(path: str) -> str:
@@ -88,65 +86,49 @@ def _kind(path: str) -> str:
 
 
 def inventory(kit: Path, source_id: str | None = None, kind: str = "skill") -> list[dict]:
-    selected = [_source(kit, source_id)] if source_id else sources(kit)
     results = []
-    for source in selected:
-        with ZipFile(_archive(kit, source)) as bundle:
-            for path, entry in _members(bundle).items():
-                if not entry.is_dir() and (kind == "all" or _kind(path) == kind):
-                    results.append({"source": source["id"], "path": path, "kind": _kind(path)})
+    for source in _selected(kit, source_id):
+        for path in _files(_directory(kit, source)):
+            if kind == "all" or _kind(path) == kind:
+                results.append({"source": source["id"], "path": path, "kind": _kind(path)})
     return results
 
 
 def read_asset(kit: Path, source_id: str, selector: str, *, skill: bool = False) -> str:
-    source = _source(kit, source_id)
-    with ZipFile(_archive(kit, source)) as bundle:
-        members = _members(bundle)
-        if skill and selector not in members:
-            candidates = [
-                name for name in members
-                if name.endswith(f"/{selector}/SKILL.md") or name == f"{selector}/SKILL.md"
-            ]
-            if len(candidates) != 1:
-                match = ", ".join(candidates) or "no matches"
-                raise CatalogError(f"Skill {selector!r} resolved to {match}. Use its full path.")
-            selector = candidates[0]
-        entry = members.get(selector)
-        if not entry or entry.is_dir() or (skill and _kind(selector) != "skill"):
-            raise CatalogError(f"Asset not found in {source_id}: {selector}")
-        if entry.file_size > 2 * 1024 * 1024:
-            raise CatalogError("Asset is too large to display. Extract the bundled source to inspect it.")
-        try:
-            return bundle.read(entry).decode("utf-8-sig")
-        except UnicodeDecodeError as exc:
-            raise CatalogError("Asset is not UTF-8 text. Extract the bundled source to inspect it.") from exc
+    source = _selected(kit, source_id)[0]
+    directory = _directory(kit, source)
+    relative = PurePosixPath(selector)
+    if relative.is_absolute() or ".." in relative.parts or any(c in selector for c in "\\:"):
+        raise CatalogError(f"Invalid source path: {selector}")
+    path = directory / relative
+    if skill and not path.is_file():
+        candidates = [
+            name for name in _files(directory)
+            if PurePosixPath(name).name == "SKILL.md" and PurePosixPath(name).parent.name == selector
+        ]
+        if len(candidates) != 1:
+            match = ", ".join(candidates) or "no matches"
+            raise CatalogError(f"Skill {selector!r} resolved to {match}. Use its full path.")
+        path = directory / candidates[0]
+    if not path.is_file() or path.resolve() != path or (skill and path.name != "SKILL.md"):
+        raise CatalogError(f"Asset not found in {source_id}: {selector}")
+    if path.stat().st_size > 2 * 1024 * 1024:
+        raise CatalogError(f"Asset is too large to display. Open {path} directly.")
+    try:
+        return path.read_bytes().decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise CatalogError(f"Asset is not UTF-8 text. Open {path} directly.") from exc
 
 
 def unpack(kit: Path, source_id: str, destination: Path) -> Path:
-    source = _source(kit, source_id)
-    check_sources(kit, source_id)
-    destination = destination.absolute()
-    if destination.exists() or destination.is_symlink():
-        raise CatalogError("Choose a new extraction directory to keep existing files intact.")
-    parent = destination.parent.resolve(strict=True)
-    with TemporaryDirectory(prefix=".udk-extract-", dir=parent) as temporary:
-        stage = Path(temporary) / "source"
-        stage.mkdir()
-        with ZipFile(_archive(kit, source)) as bundle:
-            for name, entry in _members(bundle).items():
-                path = stage / name
-                if entry.is_dir():
-                    path.mkdir(parents=True, exist_ok=True)
-                    continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                # Keep ZIP symlink payloads as text, like a Git checkout with core.symlinks=false.
-                with bundle.open(entry) as original, path.open("xb") as output:
-                    shutil.copyfileobj(original, output)
-                mode = entry.external_attr >> 16
-                if stat.S_ISREG(mode) and mode & 0o111:
-                    path.chmod(path.stat().st_mode | (mode & 0o111))
-        stage.rename(destination)
+    source = _selected(kit, source_id)[0]
+    directory = _directory(kit, source)
+    destination = destination.resolve()
+    if destination.is_relative_to(directory) or destination.exists():
+        raise CatalogError("Choose a new destination outside the upstream source directory.")
+    verified_files(kit, source)
+    shutil.copytree(directory, destination)
     return destination
 
 
-ERRORS = (CatalogError, OSError, BadZipFile)
+ERRORS = (CatalogError, OSError)

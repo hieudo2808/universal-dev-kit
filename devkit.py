@@ -70,7 +70,7 @@ def _parser() -> argparse.ArgumentParser:
 
     commands.add_parser("doctor", help="Show local runtimes and verify bundled source integrity.")
     commands.add_parser("sources", help="List pinned upstream packages.")
-    check = commands.add_parser("source-check", help="Verify the SHA and ZIP integrity of bundled source.")
+    check = commands.add_parser("source-check", help="Verify the SHA-256 of each bundled source directory.")
     check.add_argument("source", nargs="?")
     skills = commands.add_parser("skills", help="List bundled SKILL.md files.")
     skills.add_argument("source", nargs="?")
@@ -81,7 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         show = commands.add_parser(name, help="Read a bundled skill or other UTF-8 asset.")
         show.add_argument("source")
         show.add_argument("path")
-    extract = commands.add_parser("unpack", help="Extract a complete bundled upstream snapshot to a new directory.")
+    extract = commands.add_parser("unpack", help="Copy a bundled source directory to a new location.")
     extract.add_argument("source")
     extract.add_argument("destination", type=Path)
     route = commands.add_parser("route", help="Find bundled guides for the current workflow stage.")

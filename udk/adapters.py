@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 
+from . import catalog
+
 
 class AdapterError(Exception):
     """A conflict or an invalid project configuration."""
@@ -130,6 +132,9 @@ def _owns(relative: str) -> bool:
     )
     if relative in (SKILL, CLAUDE_SKILL) or relative in {f"{DIRECTORY}/{file}" for file in package_files}:
         return True
+    parts = PurePosixPath(relative).parts
+    if len(parts) >= 4 and parts[:2] == (DIRECTORY, "vendor"):
+        return not any(part.casefold() in {"..", ".git"} or re.search(r"[:\\]", part) for part in parts)
     return bool(
         re.fullmatch(
             r"\.universal-dev-kit/(?:udk/[A-Za-z_][A-Za-z_0-9]*\.py|vendor/[A-Za-z0-9_.-]+\.zip|"
@@ -164,16 +169,9 @@ def _copies(kit_root: Path, hosts: tuple[str, ...]) -> dict[str, bytes]:
         _add_copy(copies, src, f"{DIRECTORY}/udk/{src.name}")
     for notice in sorted((kit_root / "vendor" / "licenses").glob("*.txt")):
         _add_copy(copies, notice, f"{DIRECTORY}/vendor/licenses/{notice.name}")
-    lock = _json(copies[f"{DIRECTORY}/sources.lock.json"], "sources.lock.json")
-    if lock.get("schema") != 1 or not isinstance(lock.get("sources"), list):
-        raise AdapterError("Unknown bundled source lock format")
-    for source in lock["sources"]:
-        archive = source.get("archive") if isinstance(source, dict) else None
-        if not isinstance(archive, str) or not re.fullmatch(r"vendor/[A-Za-z0-9_.-]+\.zip", archive):
-            raise AdapterError("Invalid archive path in the bundled source lock")
-        data = _add_copy(copies, _path(kit_root, archive), f"{DIRECTORY}/{archive}")
-        if len(data) != source.get("size") or _sha(data) != source.get("sha256"):
-            raise AdapterError(f"Invalid bundled archive {archive}")
+    for source in catalog.sources(kit_root):
+        for name, path in catalog.verified_files(kit_root, source).items():
+            _add_copy(copies, path, f"{DIRECTORY}/{source['directory']}/{name}")
     copies[SKILL] = copies[f"{DIRECTORY}/templates/SKILL.md"]
     if "claude" in hosts:
         copies[CLAUDE_SKILL] = copies[f"{DIRECTORY}/templates/CLAUDE-SKILL.md"]

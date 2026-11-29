@@ -43,7 +43,7 @@ stage. Use `route debug` on verification failure and `route resume` when switchi
 hosts. For game work, `route unity` locates the BMAD playtest and test planning
 guides. Open a selected guide with `read SOURCE PATH`. Keep the workflow's shared
 task state authoritative when a guide assumes its own lifecycle. The full pinned
-upstreams are available through `sources`, `assets`, and `unpack`.
+upstreams are readable in `.universal-dev-kit/vendor/` or through `sources` and `assets`.
 
 Keep background probes noninteractive and follow the project's rules for any
 foreground interaction.
