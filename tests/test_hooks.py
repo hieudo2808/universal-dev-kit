@@ -1,0 +1,94 @@
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from udk import hooks
+
+
+class HookTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="UDK hooks ")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.state = {"phase": "approved", "task": "fixture", "needs_verification": True, "spec": "doc.yaml"}
+
+    def assert_decision(self, host, payload, expected, **state):
+        response = hooks._pre_tool_use(host, self.root, payload, {**self.state, **state})
+        decision = response.get("decision") or response.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+        self.assertEqual(decision, expected)
+
+    def test_codex_patch_reports_all_paths_including_moves_and_crlf(self):
+        for newline in ("\n", "\r\n"):
+            patch = newline.join(("*** Begin Patch", "*** Update File: ordinary.txt",
+                                  "*** Move to: .universal-dev-kit/checks.json", "*** End Patch"))
+            self.assert_decision("codex", {"tool_input": {"command": patch}}, "deny")
+        self.assert_decision("codex", {"tool_input": {"patch": "*** Add File: ordinary.txt\n"}}, "allow")
+        self.assert_decision("codex", {"tool_input": {"file_path": ".universal-dev-kit/capabilities.json"}}, "deny")
+
+    def test_varied_structured_inputs_fail_closed_when_destination_is_malformed(self):
+        for host, payload in (
+            ("codex", {"tool_input": {"command": []}}),
+            ("codex", {"tool_input": {"file_path": 7}}),
+            ("claude", {"tool_input": True}),
+            ("claude", {"tool_input": {"file_path": "ordinary.txt", "notebook_path": {"bad": "shape"}}}),
+            ("antigravity", {"toolCall": {"args": ["ordinary.txt"]}}),
+            ("antigravity", {"toolCall": {"args": {"TargetFile": "ordinary.txt", "Path": "\0"}}}),
+        ):
+            with self.subTest(host=host, payload=payload):
+                self.assert_decision(host, payload, "deny", phase="verified")
+        self.assert_decision("antigravity", {"toolCall": {"args": {
+            "Path": ".universal-dev-kit/checks.json", "TargetFile": "ordinary.txt",
+        }}}, "deny")
+
+    def test_clarify_supports_prospective_custom_spec_and_open_spec_trace(self):
+        def change(name):
+            return {"tool_input": {"file_path": name}}
+
+        self.assert_decision("claude", change("doc.yaml"), "allow", phase="clarify")
+        self.assert_decision("claude", change("other.yaml"), "deny", phase="clarify")
+        (self.root / "change").mkdir()
+        for name in ("change/design.md", "change/trace.json"):
+            self.assert_decision("claude", change(name), "allow", phase="clarify", spec="change")
+        for name in ("change/other.json", "change/nested/trace.json"):
+            self.assert_decision("claude", change(name), "deny", phase="clarify", spec="change")
+
+    def test_read_only_tasks_deny_product_edits_and_protect_git_state(self):
+        def change(name):
+            return {"tool_input": {"file_path": name}}
+
+        for kind in ("research", "review"):
+            self.assert_decision("claude", change("product.txt"), "deny", kind=kind)
+            self.assert_decision("claude", change(".git/universal-dev-kit/state.json"), "deny", kind=kind)
+            self.assert_decision("claude", change(".git/universal-dev-kit/evidence/report.md"), "allow", kind=kind)
+
+    def test_modern_antigravity_stop_nudges_each_turn_once(self):
+        payload = {"fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "continuationActive": False}
+        for _ in range(2):
+            self.assertEqual(hooks._stop("antigravity", self.root, payload, self.state)["decision"], "continue")
+            active = {**payload, "continuationActive": True}
+            self.assertEqual(hooks._stop("antigravity", self.root, active, self.state)["decision"], "allow")
+        for changed in ({"fullyIdle": False}, {"terminationReason": "abort"}):
+            self.assertEqual(hooks._stop("antigravity", self.root, {**payload, **changed}, self.state)["decision"], "allow")
+
+    def test_antigravity_legacy_stop_is_bounded_when_flag_absent(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        payload = {"fullyIdle": True, "terminationReason": "model_stop", "conversationId": "fixture"}
+        for decision in ("continue", "allow"):
+            self.assertEqual(hooks._stop("antigravity", self.root, payload, self.state)["decision"], decision)
+
+    def test_native_prompt_outputs_only_advisory_context(self):
+        payload = {"prompt": "unique prompt", "invocationNum": 0}
+        for host in ("codex", "claude"):
+            reply = hooks.handle(host, "prompt", self.root, payload)["hookSpecificOutput"]
+            self.assertEqual(reply["hookEventName"], "UserPromptSubmit")
+            self.assertIn("devkit.py status", reply["additionalContext"])
+            self.assertNotIn(payload["prompt"], reply["additionalContext"])
+        reply = hooks.handle("antigravity", "prompt", self.root, payload)
+        self.assertIn("devkit.py status", reply["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertEqual(hooks.handle("antigravity", "prompt", self.root, {"invocationNum": 1}), {})
+        self.assertEqual(list(self.root.iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,120 +1,98 @@
 # Universal Dev Kit
 
-Một repo Git cho **Codex, Claude Code và Google Antigravity IDE**. Ba app dùng cùng
-đặc tả, trạng thái task và bằng chứng kiểm chứng khi mở cùng project và worktree.
-Kit dùng Python chuẩn và Git. Chín bản nguồn đầy đủ nằm trực tiếp trong
-[vendor/](vendor/), ghim theo commit và SHA-256 của từng cây source. Clone xong
-có thể đọc và tìm kiếm ngay trên đĩa hoặc duyệt file trên GitHub.
+Một quy trình phát triển dùng chung cho **Codex, Claude Code và Google Antigravity**.
+Mở cùng Git worktree trong app bạn đang dùng để tiếp tục cùng đặc tả, kế hoạch,
+quyết định duyệt và bằng chứng kiểm chứng.
 
-## Bắt đầu trên Windows
+## Cài vào project
 
-Chạy từ thư mục kit đã clone. Cần Git, Python 3.10+ và app bạn muốn dùng.
-Thay đường dẫn ví dụ bằng đường dẫn Git repo của bạn.
+Cần Python 3.10+, Git, và Node 20+ nếu dùng SkillRouter. Từ thư mục kit đã clone:
 
 ~~~powershell
 python devkit.py doctor
-python devkit.py init 'E:\path\to\project'
+python devkit.py init 'E:\path\to\project' --mode shared
 ~~~
 
-`init` mặc định tạo cấu hình cấp project cho cả ba app. Chọn một tập con bằng
-`--hosts codex,claude` hoặc dùng `--no-hooks`. Mở project trong app, tin cậy project
-và duyệt hook theo cơ chế của app khi cần. Khi cập nhật kit, chạy lại `init`.
-Kit giữ nội dung cấu hình hiện có. Lệnh `uninstall` gỡ các mục kit quản lý và giữ
-lại đặc tả cùng cấu hình kiểm chứng của project.
+| Chế độ | Runtime |
+|---|---|
+| `shared` | Nhiều project chạy cùng bản kit trung tâm. Giữ checkout trung tâm ở đường dẫn đã đăng ký. Nếu di chuyển checkout, chạy lại `init`. |
+| `standalone` (mặc định) | Project giữ bản sao runtime và nguồn đã pin, dùng được khi tách khỏi checkout kit trung tâm. Chạy lại `init` để cập nhật. |
 
-## Thực hiện một task
+Cả hai chế độ dùng lệnh `python .universal-dev-kit/devkit.py` từ project. Mặc định
+cài adapter cho ba host. Dùng `--hosts codex,claude` để chọn host hoặc
+`--no-hooks` để dùng skill và chỉ dẫn trong repo. Khi mở app, thực hiện trust
+và phê duyệt hook theo cơ chế riêng của host. Với project mới clone, chạy
+`init` trên máy đó để tạo runtime cục bộ. Khi một linked worktree có cấu hình
+hook, hook có thể tìm runner của checkout gốc qua Git common directory. Để
+chạy CLI trực tiếp trong linked worktree chưa cài runner, dùng đường dẫn tuyệt
+đối đến `devkit.py` của kit hoặc runner gốc, thêm `--project .` với lệnh task.
 
-Chạy từ thư mục gốc project, bằng script kit đã đặt trong project.
+`init` ghép các mục của kit vào cấu hình project hiện có. Có thể chạy lại để
+đổi chế độ. `uninstall PROJECT` gỡ mục được kit quản lý và báo mục đã được người
+dùng sửa cần giữ. Kit giữ cấu hình kiểm chứng, spec và trạng thái task hiện có.
+
+## Từ prompt đến bàn giao
+
+1. Nhập yêu cầu trong chat gốc. Skill chung hướng agent đọc `status` và mở
+   hoặc tiếp tục task. Hook nhận prompt cung cấp cùng hướng dẫn khi host
+   phát sự kiện và cho phép hook chạy.
+2. Agent đọc repo và hỏi những quyết định ảnh hưởng đến hành vi, kiến trúc
+   hoặc nghiệm thu. Dùng `start ID` để tạo thay đổi OpenSpec với proposal,
+   design, spec delta, `tasks.md` và `trace.json`. `validate` kiểm tra độ
+   đầy đủ, quyết định mở, tiêu chí kiểu scenario và liên kết task/check.
+3. Người dùng đọc spec, plan và policy kiểm chứng rồi chạy `approve ID`
+   trong terminal. Thay đổi tài liệu đã duyệt hay nghĩa vụ kiểm chứng yêu
+   cầu duyệt lại. Có thể tick task trong kế hoạch khi thực hiện xong.
+4. Agent theo plan, chạy `verify`, xem kết quả và ghi `evidence`. Sửa lỗi,
+   cập nhật trạng thái task và chạy lại kiểm chứng sau khi có thay đổi.
+5. Ghi independent review và xác nhận thủ công nếu policy yêu cầu.
+   `complete` chặn những nghĩa vụ còn thiếu. `status --require-done`
+   trả mã lỗi nếu bàn giao chưa hợp lệ.
 
 ~~~powershell
-python .universal-dev-kit/devkit.py start inventory-filter
-python .universal-dev-kit/devkit.py status
+python .universal-dev-kit/devkit.py start inventory-filter --kind feature --risk normal --profile web
+python .universal-dev-kit/devkit.py validate
+python .universal-dev-kit/devkit.py approve inventory-filter
+python .universal-dev-kit/devkit.py verify --json
+python .universal-dev-kit/devkit.py evidence R1 --implementation src/filter.ts --check test
+python .universal-dev-kit/devkit.py complete
+python .universal-dev-kit/devkit.py status --require-done
 ~~~
 
-1. Yêu cầu agent làm rõ quyết định quan trọng bằng `grilling` và điền
-   `openspec/changes/inventory-filter/`. Kit tạo proposal, design, tasks và spec
-   delta từ mẫu OpenSpec. Với spec hiện có, dùng `start ID --spec PATH`.
-2. Duyệt thiết kế trong terminal của bạn. Xem spec hiện tại rồi gõ đúng ID task
-   ở lời nhắc. Trạng thái duyệt gắn với nội dung spec.
+Trong ví dụ, hãy cấu hình Web trước, điền spec/trace và hoàn thành các task
+trước khi gọi `verify`. Dùng `start ID --spec PATH` để chọn đặc tả hiện có.
+[Hợp đồng spec, policy và bằng chứng](docs/workflow.md) mô tả định dạng đầy đủ,
+kiểu task, profile, review và chuyển trạng thái từ bản cũ.
 
-   ~~~powershell
-   python .universal-dev-kit/devkit.py approve inventory-filter
-   ~~~
-
-3. Agent triển khai theo task list. Đổi app bằng cách mở cùng worktree và yêu
-   cầu đọc `status` và spec. Khi đổi thiết kế hoặc yêu cầu, quay lại bước duyệt.
-4. Chạy kiểm chứng sau thay đổi cuối cùng, rồi bàn giao.
-
-   ~~~powershell
-   python .universal-dev-kit/devkit.py verify
-   python .universal-dev-kit/devkit.py complete
-   python .universal-dev-kit/devkit.py status --require-done
-   ~~~
-
-Đặt lệnh thật của project trong `.universal-dev-kit/checks.json` trước khi mở task.
-Kit chạy từng lệnh từ thư mục gốc Git. Ví dụ cho repo đã có script tương ứng
-và một tiêu chí cần xem thủ công:
-
-~~~json
-{
-  "commands": [["pnpm", "run", "build"], ["pnpm", "run", "test"]],
-  "manual": ["HUD 1080p và 4K"]
-}
-~~~
-
-Với ví dụ trên, sau khi có bằng chứng kiểm tra HUD, người dùng chạy
-`complete --accept "HUD 1080p và 4K"` trong terminal. Với nhiều mục thủ công,
-dùng `--accept` một lần cho mỗi mục. Với Unity, dùng lệnh kiểm tra chạy nền đã
-được repo cho phép và áp dụng Save Gate, yêu cầu ảnh hoặc playtest của repo.
-
-Kết quả `DONE` mất hiệu lực khi đổi commit, sửa file được theo dõi, thêm file
-chưa được Git bỏ qua hoặc đổi cấu hình kiểm tra. Chạy lại `verify` trên phiên
-bản muốn bàn giao. Trạng thái cục bộ độc lập cho mỗi worktree.
-
-Nếu huỷ task, chạy `cancel ID` trong terminal. Kit giữ mã nguồn và đặc tả.
-Mỗi lệnh kiểm chứng có thời hạn mặc định 900 giây. Đặt `timeout_seconds` trong
-`checks.json` nếu project cần thời hạn khác.
-
-## Nguồn và workflow có sẵn
+## Tìm skill và công cụ
 
 ~~~powershell
-python devkit.py sources
-python devkit.py route clarify
-python devkit.py route unity
-python devkit.py skills matt-pocock
-python devkit.py skill matt-pocock grilling
+python .universal-dev-kit/devkit.py discover
+python .universal-dev-kit/devkit.py search "grilling requirement decisions" --stage clarify
+python .universal-dev-kit/devkit.py search "playtest acceptance criteria" --profile unity
+python .universal-dev-kit/devkit.py route unity
 python devkit.py assets gsd --kind workflow
+python devkit.py skill matt-pocock grilling
 ~~~
 
-Kit tự tạo cấu trúc đặc tả theo OpenSpec và điều phối qua một skill chung.
-Lệnh `route` nối nguồn của Superpowers, Matt Pocock, Ponytail, Spec Kit,
-GSD, BMad và SkillRouter vào từng bước. Duyệt toàn bộ workflow, script, hook,
-CLI và tài liệu upstream trực tiếp dưới [vendor/](vendor/), hoặc dùng `assets`
-để liệt kê theo loại. Ví dụ, nội dung skill `grilling` nằm ở
-[vendor/matt-pocock/skills/productivity/grilling/SKILL.md](vendor/matt-pocock/skills/productivity/grilling/SKILL.md).
+`discover` liệt kê nguồn bundled, skill cài ở project hoặc user, plugin nhận
+diện được, khai báo MCP và executable đã tìm thấy. `search` gọi engine lexical
+của SkillRouter đã pin, rồi trả ID dùng với `read-skill ID`. Trạng thái khám
+phá cho biết bằng chứng cục bộ sẵn có. Việc một MCP xuất hiện trong config
+chỉ xác nhận khai báo của nó. Registry không tự khởi chạy MCP hoặc plugin.
+Xếp hạng lexical dựa vào từ khóa trong skill. Với một truy vấn tiếng Việt trả
+trống, dùng tên skill, từ khóa trong tài liệu hoặc `route STAGE`.
 
-CLI và dịch vụ tùy chọn của upstream có thể cần runtime hoặc dependency riêng
-khi bạn chạy chúng. `route discover` chỉ dẫn tới tài liệu SkillRouter.
-Xem [phiên bản](sources.lock.json) và [giấy phép từng nguồn](THIRD_PARTY_NOTICES.md).
+Xem [audit chín nguồn upstream](docs/upstream-audit.md),
+[pin và SHA-256](sources.lock.json), [giấy phép](THIRD_PARTY_NOTICES.md).
 
-## Phạm vi kiểm chứng
+## Quyền của host và kiểm chứng
 
-- Hook trước khi ghi chặn các công cụ sửa file có cấu trúc của mỗi app khi
-  chưa duyệt. Shell, MCP có quyền ghi hoặc tiến trình khác có thể nằm ngoài
-  đường gọi đó. Quyền ghi và sandbox do app quản lý.
-- Hook kết thúc đưa thông báo kiểm chứng trở lại chat. Dùng
-  `status --require-done` để quyết định có đủ bằng chứng bàn giao hay chưa.
-  Trên CI, cấu hình các lệnh build/test thành required checks để chặn merge.
-  Trạng thái worktree trên máy không tự truyền sang CI.
-- Duyệt trong terminal và dấu vết xác minh là kiểm soát quy trình cục bộ.
-  Tiến trình có toàn quyền với repo và Git có thể sửa trạng thái hoặc lệnh.
-  Muốn cưỡng chế chặt hơn, giữ repo chỉ đọc lúc duyệt và giới hạn quyền đổi
-  cấu hình kiểm chứng ở CI.
-- Bộ test kiểm tra định dạng hook và chạy payload giả lập. Cần kiểm tra thêm
-  việc nhận sự kiện và trust trong từng app thật trước khi dùng làm quy tắc
-  bắt buộc cho team.
-
-## Kiểm tra repo kit
+Hook kiểm soát các công cụ sửa file có cấu trúc được adapter liệt kê. Quyền
+ghi qua shell, MCP, Unity Editor và công cụ khác do host và project quản lý.
+Approval và receipt là kiểm soát quy trình cục bộ. Tiến trình có quyền ghi vào
+Git metadata hoặc cấu hình hook có thể sửa các dữ liệu đó. Xem
+[ma trận adapter và bằng chứng test](docs/verification.md).
 
 ~~~powershell
 python -B -m unittest discover -s tests

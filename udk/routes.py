@@ -1,4 +1,4 @@
-"""Points of entry into the bundled workflows."""
+"""Curated entry points into the pinned guides. UDK owns workflow state."""
 
 ROUTES = {
     "clarify": (
@@ -66,10 +66,17 @@ ROUTES = {
         ),
     ),
     "discover": (
-        "List or read a bundled capability locally. Use host-specific router setup only if the project requires it.",
+        "Use discover, search and read-skill to inspect local capabilities with the pinned SkillRouter engine.",
         (
             ("skillrouter", "docs/INSTALL.md"),
             ("skillrouter", "docs/SUPPORT.md"),
         ),
     ),
 }
+
+
+def candidates(stage: str | None) -> set[tuple[str, str]] | None:
+    if stage is None:
+        return None
+    skills = {asset for asset in ROUTES[stage][1] if asset[1].endswith("/SKILL.md")}
+    return skills or None

@@ -1,10 +1,16 @@
 import json
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from udk.adapters import AdapterError, install, uninstall
+from udk.adapters import (
+    IGNORE_BODY, LEGACY_AG_MATCHER, LEGACY_IGNORE_BODY, MANIFEST, SHARED_POINTER,
+    AdapterError, _event_commands, install, uninstall,
+)
 
 
 def make_kit(root: Path) -> None:
@@ -17,6 +23,7 @@ def make_kit(root: Path) -> None:
         "templates/SKILL.md": "---\nname: universal-dev-kit\ndescription: shared workflow\n---\n",
         "templates/CLAUDE-SKILL.md": "---\nname: universal-dev-kit\ndescription: shared workflow\n---\n",
         "udk/core.py": "# bundled\n",
+        "udk/router.mjs": "// bundled\n",
     }.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -34,6 +41,19 @@ class AdapterTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def git(self, *args, cwd=None):
+        return subprocess.check_output(["git", "-C", str(cwd or self.root), *args], stderr=subprocess.PIPE)
+
+    def host_command(self, host, event):
+        path, key = {
+            "codex": (".codex/hooks.json", "hooks"),
+            "claude": (".claude/settings.json", "hooks"),
+            "antigravity": (".agents/hooks.json", "universal-dev-kit"),
+        }[host]
+        config = json.loads((self.root / path).read_bytes())
+        last = config[key][event][-1]
+        return last.get("hooks", [last])[0]["command"]
+
     def test_all_hosts_create_project_files_and_native_hooks(self):
         result = install(self.root, self.kit, ("codex", "claude", "antigravity"), True)
         self.assertEqual(result["hosts"], ["codex", "claude", "antigravity"])
@@ -46,12 +66,15 @@ class AdapterTests(unittest.TestCase):
         codex = json.loads((self.root / ".codex/hooks.json").read_text())
         self.assertTrue(codex["hooks"]["PreToolUse"][-1]["matcher"])
         self.assertTrue(codex["hooks"]["Stop"][-1]["hooks"][0]["command"])
+        self.assertTrue(codex["hooks"]["UserPromptSubmit"][-1]["hooks"][0]["command"])
         claude = json.loads((self.root / ".claude/settings.json").read_text())
         self.assertEqual(claude["hooks"]["PreToolUse"][-1]["matcher"], "^(Edit|Write|MultiEdit|NotebookEdit)$")
+        self.assertTrue(claude["hooks"]["UserPromptSubmit"][-1]["hooks"][0]["command"])
         antigravity = json.loads((self.root / ".agents/hooks.json").read_text())
         group = antigravity["universal-dev-kit"]
         self.assertIn("PreToolUse", group)
         self.assertIsInstance(group["Stop"][-1], dict)
+        self.assertTrue(group["PreInvocation"][-1]["command"])
         self.assertIn("/.universal-dev-kit/vendor/", (self.root / ".gitignore").read_text())
 
     def test_existing_entries_are_preserved_and_reinstall_is_idempotent(self):
@@ -79,6 +102,9 @@ class AdapterTests(unittest.TestCase):
         self.assertIn(".universal-dev-kit/devkit.py", result["kept"])
         self.assertTrue((self.root / ".universal-dev-kit/checks.json").exists())
         self.assertFalse((self.root / ".agents/skills/universal-dev-kit/SKILL.md").exists())
+        self.assertFalse((self.root / ".agents/skills/universal-dev-kit").exists())
+        self.assertFalse((self.root / ".universal-dev-kit/udk").exists())
+        self.assertTrue((self.root / ".codex").is_dir())
 
     def test_uninstall_restores_existing_instruction_and_ignore_bytes(self):
         agents = self.root / "AGENTS.md"
@@ -120,6 +146,144 @@ class AdapterTests(unittest.TestCase):
             response = json.loads(result.stdout)
             self.assertEqual(response["input"], payload)
             self.assertEqual(response["argv"][:5], ["hook", "--host", host, "--event", "stop"])
+
+    def test_shared_mode_uses_central_checkout_and_can_switch_without_losing_project_files(self):
+        self.git("init", "-q")
+        (self.kit / "devkit.py").write_text(
+            "import json, os\nprint(json.dumps({'cwd': os.getcwd(), 'script': __file__}))\n", encoding="utf-8",
+        )
+        hosts = ("codex", "claude", "antigravity")
+        with patch("udk.adapters.catalog.sources", side_effect=AssertionError("shared must not scan vendor")):
+            install(self.root, self.kit, hosts, True, mode="shared")
+        script = self.root / ".universal-dev-kit/devkit.py"
+        response = json.loads(subprocess.check_output([sys.executable, str(script)], cwd=self.kit))
+        self.assertEqual(Path(response["cwd"]), self.root)
+        self.assertEqual(Path(response["script"]), self.kit / "devkit.py")
+        self.assertFalse((self.root / ".universal-dev-kit/vendor").exists())
+        self.assertTrue(self.git("check-ignore", MANIFEST).strip())
+        self.assertTrue(self.git("check-ignore", ".universal-dev-kit/cache/example").strip())
+        checks = self.root / ".universal-dev-kit/checks.json"
+        checks.write_bytes(b'{"commands":[],"manual":["custom"]}')
+        install(self.root, self.kit, hosts, True, mode="standalone")
+        self.assertTrue((self.root / ".universal-dev-kit/udk/router.mjs").is_file())
+        install(self.root, self.kit, hosts, True, mode="shared")
+        self.assertFalse((self.root / ".universal-dev-kit/udk").exists())
+        self.assertEqual(checks.read_bytes(), b'{"commands":[],"manual":["custom"]}')
+
+    def test_existing_tracked_manifest_does_not_leak_shared_path_or_change_staging(self):
+        self.git("init", "-q")
+        install(self.root, self.kit, ("codex",), False)
+        self.git("add", "-f", MANIFEST)
+        index = self.git("diff", "--cached", "--binary")
+        install(self.root, self.kit, ("codex",), False, mode="shared")
+        self.assertEqual(self.git("diff", "--cached", "--binary"), index)
+        self.assertNotIn("shared_root", json.loads((self.root / MANIFEST).read_bytes()))
+        self.assertEqual(Path((self.root / SHARED_POINTER).read_text(encoding="utf-8")), self.kit)
+        self.assertIn(b"devkit", subprocess.check_output(
+            [sys.executable, str(self.root / ".universal-dev-kit/devkit.py")], cwd=self.kit,
+        ))
+
+    def test_shared_wrapper_honors_explicit_project_paths_from_other_worktree(self):
+        self.git("init", "-q")
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test", "commit", "--allow-empty", "-qm", "start")
+        linked = Path(self.temp.name) / "linked"
+        self.git("worktree", "add", "--detach", "-q", str(linked))
+        (self.kit / "devkit.py").write_text(
+            "import argparse\nfrom pathlib import Path\n"
+            "p = argparse.ArgumentParser()\np.add_argument('--project', type=Path)\n"
+            "print((p.parse_args().project or Path.cwd()).resolve())\n", encoding="utf-8",
+        )
+        install(self.root, self.kit, ("codex",), True, mode="shared")
+        wrapper = self.root / ".universal-dev-kit/devkit.py"
+        for flags in (["--project", "."], ["--project=."], ["--project", str(linked)]):
+            result = subprocess.check_output([sys.executable, str(wrapper), *flags], text=True, cwd=linked)
+            self.assertEqual(Path(result.strip()), linked)
+        self.assertFalse((linked / ".universal-dev-kit/devkit.py").exists())
+
+    def test_reinitializes_clone_inheriting_legacy_markers_and_hooks(self):
+        self.git("init", "-q")
+        hosts = ("codex", "antigravity")
+        install(self.root, self.kit, hosts, True)
+        (self.root / MANIFEST).unlink()
+        ignore = self.root / ".gitignore"
+        ignore.write_text(ignore.read_text().replace(IGNORE_BODY, LEGACY_IGNORE_BODY), encoding="utf-8")
+        for host, filename, key in (
+            ("codex", ".codex/hooks.json", "hooks"),
+            ("antigravity", ".agents/hooks.json", "universal-dev-kit"),
+        ):
+            cfg = self.root / filename
+            document = json.loads(cfg.read_bytes())
+            group = document[key]
+            group.pop("PreInvocation" if host == "antigravity" else "UserPromptSubmit")
+            for event, command in _event_commands(host, legacy=True).items():
+                matcher = group[event][-1]
+                matcher.get("hooks", [matcher])[0]["command"] = command
+                if host == "antigravity" and event == "PreToolUse":
+                    matcher["matcher"] = LEGACY_AG_MATCHER
+            document["unrelated"] = {"hello": host}
+            cfg.write_text(json.dumps(document), encoding="utf-8")
+        install(self.root, self.kit, hosts, True)
+        for host, filename, key in (
+            ("codex", ".codex/hooks.json", "hooks"),
+            ("antigravity", ".agents/hooks.json", "universal-dev-kit"),
+        ):
+            cfg = json.loads((self.root / filename).read_bytes())
+            self.assertEqual(cfg["unrelated"], {"hello": host})
+            self.assertEqual({len(records) for records in cfg[key].values()}, {1})
+        self.assertEqual((self.root / "AGENTS.md").read_text().count("universal-dev-kit:begin"), 1)
+        self.assertIn(MANIFEST, ignore.read_text())
+
+    def test_modified_managed_hook_is_preserved_on_uninstall(self):
+        install(self.root, self.kit, ("codex",), True)
+        path = self.root / ".codex/hooks.json"
+        config = json.loads(path.read_bytes())
+        custom = config["hooks"]["Stop"][0]["hooks"][0]
+        custom["timeout"] = 42
+        path.write_text(json.dumps(config), encoding="utf-8")
+        with self.assertRaisesRegex(AdapterError, "managed Stop hook was edited"):
+            install(self.root, self.kit, ("codex",), True)
+        uninstall(self.root)
+        self.assertEqual(json.loads(path.read_bytes())["hooks"], {"Stop": [{"hooks": [custom]}]})
+
+    def test_native_command_decodes_utf8_and_keeps_worktree_project_separate_from_runner(self):
+        self.git("init", "-q")
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test", "commit", "--allow-empty", "-qm", "start")
+        (self.kit / "devkit.py").write_text(
+            "import json, sys\n"
+            "print(json.dumps({'argv': sys.argv[1:], 'input': json.load(sys.stdin), 'script': __file__}, ensure_ascii=False))\n",
+            encoding="utf-8",
+        )
+        install(self.root, self.kit, ("codex",), True)
+        worktree = Path(self.temp.name) / "linked café"
+        self.git("worktree", "add", "--detach", "-q", str(worktree))
+        command = self.host_command("codex", "Stop")
+        payload = {"cwd": str(worktree), "message": "Việt Nam"}
+        response = subprocess.run(
+            command, input=json.dumps(payload, ensure_ascii=False).encode("utf-8-sig"),
+            env={**os.environ, "PYTHONUTF8": "0", "PYTHONIOENCODING": "cp1252"},
+            cwd=self.kit, shell=True, capture_output=True, check=True,
+        )
+        data = json.loads(response.stdout.decode("utf-8"))
+        self.assertEqual(data["input"], payload)
+        self.assertEqual(data["argv"][-2:], ["--project", str(worktree)])
+        self.assertEqual(Path(data["script"]), self.root / ".universal-dev-kit/devkit.py")
+
+    def test_native_command_returns_actionable_denial_in_a_fresh_clone(self):
+        self.git("init", "-q")
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test", "commit", "--allow-empty", "-qm", "start")
+        install(self.root, self.kit, ("codex", "antigravity"), True)
+        clone = Path(self.temp.name) / "fresh clone"
+        self.git("clone", "-q", str(self.root), str(clone))
+        for host in ("codex", "antigravity"):
+            result = subprocess.run(
+                self.host_command(host, "PreToolUse"), cwd=clone, shell=True,
+                input=json.dumps({"cwd": str(clone)}), text=True, capture_output=True, check=True,
+            )
+            data = json.loads(result.stdout)
+            decision = data.get("decision") or data["hookSpecificOutput"]["permissionDecision"]
+            self.assertEqual(decision, "deny")
+            self.assertIn("devkit.py init", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":

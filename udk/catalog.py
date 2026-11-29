@@ -77,11 +77,15 @@ def check_sources(kit: Path, source_id: str | None = None) -> list[str]:
 
 def _kind(path: str) -> str:
     parts = PurePosixPath(path).parts
+    if parts[:2] == (".github", "workflows"):
+        return "file"
     if parts[-1] == "SKILL.md":
         return "skill"
     for scope, kind in (("hooks", "hook"), ("workflows", "workflow"), ("commands", "command")):
         if scope in parts[:-1]:
             return kind
+    if "scripts" in parts[:-1] and PurePosixPath(path).suffix in {".py", ".js", ".mjs", ".cjs", ".sh", ".ps1", ".ts"}:
+        return "script"
     return "file"
 
 

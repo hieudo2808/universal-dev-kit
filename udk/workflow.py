@@ -11,9 +11,13 @@ import re
 import shutil
 import subprocess
 import tempfile
+import sys
+from uuid import uuid4
+
+from . import policy
 
 
-CHECKS = Path(".universal-dev-kit/checks.json")
+CHECKS = policy.CHECKS
 STATE = "universal-dev-kit/state.json"
 CURRENT_CONFIG = object()
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
@@ -44,7 +48,7 @@ def root_from(path: Path) -> Path:
 
 def _state_path(root: Path) -> Path:
     path = _git(root, "rev-parse", "--git-path", STATE).rstrip(b"\r\n")
-    return root / os.fsdecode(path)
+    return root.resolve() / os.fsdecode(path)
 
 
 def _read_state(path: Path) -> dict | None:
@@ -91,6 +95,7 @@ def _write_state(path: Path, state: dict) -> None:
 
 
 def _spec_path(root: Path, spec: str) -> Path:
+    root = root.resolve()
     relative = Path(spec.replace("\\", "/"))
     if (not relative.parts or relative.is_absolute() or PureWindowsPath(spec).drive or
             ".." in relative.parts or any(part.lower() == ".git" for part in relative.parts) or
@@ -146,31 +151,39 @@ def _config(root: Path) -> bytes | None:
         return None
 
 
-def _read_checks(content: bytes | None) -> tuple[list[list[str]], list[str], int]:
-    if content is None:
-        raise WorkflowError(f"Missing verification config: {CHECKS.as_posix()}.")
+def _digest(path: Path, state: dict, content: bytes | None) -> str | None:
+    spec = _spec_digest(path)
+    if spec is None:
+        return None
+    digest = hashlib.sha256()
+    _add(digest, spec.encode("ascii"))
+    _add(digest, json.dumps([state["task"], state["spec"], state.get("task_instance")]).encode("utf-8"))
+    _add(digest, json.dumps(policy.dimensions(state), sort_keys=True).encode("utf-8"))
+    _add(digest, b"missing checks" if content is None else b"checks\0" + content)
+    return digest.hexdigest()
+
+
+def _inspect(root: Path, state: dict, content: bytes | None) -> dict:
+    issues = []
+    settings = policy.dimensions(state)
     try:
-        raw = json.loads(content)
-    except ValueError as error:
-        raise WorkflowError(f"Invalid JSON in {CHECKS.as_posix()}.") from error
-    if not isinstance(raw, dict):
-        raise WorkflowError(f"Expected a JSON object in {CHECKS.as_posix()}.")
-    commands = raw.get("commands")
-    if not isinstance(commands, list) or not commands:
-        raise WorkflowError(f"Configure at least one verification command in {CHECKS.as_posix()}.")
-    for command in commands:
-        if (not isinstance(command, list) or not command or
-                any(not isinstance(arg, str) or "\0" in arg for arg in command) or not command[0].strip()):
-            raise WorkflowError("Every verification command must be a nonempty array of argument strings.")
-    manual = raw.get("manual", [])
-    if (not isinstance(manual, list) or
-            any(not isinstance(name, str) or not name.strip() or name != name.strip() for name in manual) or
-            len(set(manual)) != len(manual)):
-        raise WorkflowError("Manual checks must be a list of unique, nonempty names.")
-    timeout = raw.get("timeout_seconds", 900)
-    if type(timeout) is not int or timeout < 1:
-        raise WorkflowError("timeout_seconds must be a positive whole number.")
-    return commands, manual, timeout
+        checks = policy.verification_config(content, state)
+    except policy.PolicyError as error:
+        checks = None
+        issues.append(str(error))
+    spec = policy.specification(_spec_path(root, state["spec"]), config=checks, state=settings)
+    baseline = policy.BASELINE_CHECKS.get(settings["kind"])
+    if baseline and checks and _baseline_signature(state, checks) != state.get("baseline_check", {}).get("signature"):
+        issues.append(f"Capture the '{baseline[0]}' result with 'baseline' before approval.")
+    spec["issues"].extend(issues)
+    return {**settings, **spec, "checks": checks}
+
+
+def _require_valid(root: Path, state: dict, content: bytes | None) -> dict:
+    assessed = _inspect(root, state, content)
+    if assessed["issues"]:
+        raise WorkflowError("Specification or check policy incomplete:\n- " + "\n- ".join(assessed["issues"]))
+    return assessed
 
 
 def _file_digest(path: Path) -> bytes:
@@ -185,23 +198,32 @@ def _file_digest(path: Path) -> bytes:
     return b"file\0" + digest.digest()
 
 
-def _snapshot(root: Path, exclude: str | None = None, *, config=CURRENT_CONFIG) -> dict[str, str | None]:
+def _snapshot(root: Path, exclude: str | None = None, *, config=CURRENT_CONFIG,
+              exclude_checks: bool = True, details: dict | None = None) -> dict[str, str | None]:
+    root = root.resolve()
     head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", missing_head=True).strip()
-    specs = [".", f":(top,exclude,literal){exclude}"] if exclude else ["."]
+    ignored = [os.fsencode(exclude)] if exclude else []
+    if exclude and exclude_checks:
+        ignored.append(os.fsencode(CHECKS.as_posix()))
+    specs = [".", *(f":(top,exclude,literal){os.fsdecode(name)}" for name in ignored)]
     flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none"]
     digest = hashlib.sha256()
     if exclude is None:
         _add(digest, head)
     elif head:
         # A commit that changes only the nominated spec does not change the approval baseline.
-        path = os.fsencode(exclude)
         tree = _git(root, "ls-tree", "-r", "-z", head.decode("ascii")).split(b"\0")[:-1]
         for entry in tree:
             name = entry.split(b"\t", 1)[1]
-            if name != path and not name.startswith(path + b"/"):
+            if all(name != path and not name.startswith(path + b"/") for path in ignored):
                 _add(digest, entry)
     # Git records the staged blobs. Hash the actual contents of modified and untracked worktree files.
-    _add(digest, _git(root, "diff", "--cached", "--raw", "--no-abbrev", "-z", *flags, "--", *specs))
+    staged = _git(root, "diff", "--cached", "--raw", "--no-abbrev", "-z", *flags, "--", *specs)
+    _add(digest, staged)
+    if details is not None:
+        entries = iter(staged.split(b"\0")[:-1])
+        for entry, name in zip(entries, entries):
+            details[os.fsdecode(name)] = entry
     status = _git(root, "status", "--porcelain=v2", "-z", "--ignore-submodules=none", "--", *specs)
     if re.search(rb"(?:^|\0)[12] .. S.(?:M[.U]|[.]U) ", status):
         raise WorkflowError("Verify or clean the contents of dirty submodules separately before proceeding.")
@@ -212,9 +234,13 @@ def _snapshot(root: Path, exclude: str | None = None, *, config=CURRENT_CONFIG) 
         _add(digest, name)
         if path.is_dir() and not path.is_symlink() and (path / ".git").exists():
             # A clean gitlink can be checked out at a different commit from the index.
-            _add(digest, b"gitlink\0" + _git(path, "rev-parse", "--verify", "HEAD").strip())
+            content = b"gitlink\0" + _git(path, "rev-parse", "--verify", "HEAD").strip()
         else:
-            _add(digest, _file_digest(path) if path.is_file() or path.is_symlink() else b"deleted")
+            content = _file_digest(path) if path.is_file() or path.is_symlink() else b"deleted"
+        _add(digest, content)
+        if details is not None:
+            name = os.fsdecode(name)
+            details[name] = details.get(name, b"") + b"\0" + content
     if exclude is None:
         content = _config(root) if config is CURRENT_CONFIG else config
         _add(digest, b"no checks" if content is None else b"checks\0" + content)
@@ -234,25 +260,29 @@ def _describe(root: Path, state: dict | None) -> dict:
                 "verification": None, "pending_manual": [], "needs_verification": False}
 
     spec = _spec_path(root, state["spec"])
-    actual = _spec_digest(spec)
+    actual = _digest(spec, state, _config(root))
     approved = state.get("approved")
     result = state.get("verification")
-    response = {"phase": "clarify", "task": state["task"], "spec": state["spec"],
+    settings = policy.dimensions(state)
+    response = {**settings, "phase": "clarify", "task": state["task"], "spec": state["spec"],
                 "message": "Awaiting approval of the specification.", "verification": None,
-                "pending_manual": [], "needs_verification": False}
+                "pending_manual": [], "needs_verification": False, "pending_evidence": [],
+                "legacy_spec": spec.is_file(), "baseline_check": state.get("baseline_check")}
     if result is not None:
-        response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False}
+        response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False,
+                                    "id": result.get("id"), "checks": result.get("checks", {}),
+                                    "log_directory": result.get("log_directory")}
     if actual is None or actual != approved:
         if actual is None:
             response["message"] = "Write the specification before requesting approval."
         elif approved is not None:
-            response["message"] = "The specification changed. Review it and approve it again."
+            response["message"] = "The specification or check policy changed. Review it and approve it again."
         return response
 
     response.update(phase="approved", message=state.get("verification_error", "Approved. Run verification."))
     if result is None:
         response["needs_verification"] = bool(state.get("verification_error")) or (
-            _snapshot(root, exclude=state["spec"])["snapshot"] != state["baseline"]
+            _baseline(root, state)["snapshot"] != state["baseline"]
         )
         return response
     current = _snapshot(root)
@@ -263,8 +293,18 @@ def _describe(root: Path, state: dict | None) -> dict:
     response["verification"]["current"] = True
     response.update(phase="verified", message="Verification passed. Complete the handoff when ready.",
                     pending_manual=result["manual"])
-    if state.get("complete"):
-        response.update(phase="done", message="Task complete with current verification.", pending_manual=[])
+    assessed = _inspect(root, state, _config(root))
+    missing = _evidence_issues(root, state, assessed)
+    response["pending_evidence"] = missing
+    response["evidence"] = state.get("evidence", {})
+    completion = state.get("complete")
+    if (not missing and isinstance(completion, dict) and completion.get("receipt") == result.get("id")
+            and completion.get("manual") == sorted(result["manual"])):
+        accepted = set(completion["manual"])
+        mapped = {name: sorted(accepted.intersection(req["manual"]))
+                  for name, req in assessed["requirements"].items() if req["manual"]}
+        response.update(phase="done", message="Task complete with current verification.", pending_manual=[],
+                        accepted_manual=completion["manual"], accepted_manual_by_requirement=mapped)
     return response
 
 
@@ -273,55 +313,96 @@ def status(root: Path) -> dict:
     return _describe(root, _read_state(_state_path(root)))
 
 
-def start(root: Path, task: str, spec: str) -> dict:
+def validate(root: Path) -> dict:
+    """Report draft validation issues and the links between its tasks and requirements."""
+    state = _require_state(_state_path(root))
+    assessed = _inspect(root, state, _config(root))
+    return {**_describe(root, state), "valid": not assessed["issues"], "issues": assessed["issues"],
+            "requirements": assessed["requirements"], "tasks": assessed["tasks"]}
+
+
+def _baseline(root: Path, state: dict) -> dict:
+    # Schema-1 in-flight tasks use their original baseline algorithm.
+    return _snapshot(root, exclude=state["spec"], exclude_checks="baseline_commit" in state)
+
+
+def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=None) -> dict:
     """Record the worktree before implementation. The spec can be written afterward."""
     if not TASK_ID.fullmatch(task):
         raise WorkflowError("Task ID must start with a letter or digit and use only letters, digits, hyphens, or underscores.")
     path = _state_path(root)
-    relative = _spec_path(root, spec).relative_to(root).as_posix()
+    relative = _spec_path(root, spec).relative_to(root.resolve()).as_posix()
+    requested = {key: value for key, value in (("kind", kind), ("risk", risk), ("profile", profile))
+                 if value is not None}
+    try:
+        settings = policy.dimensions(requested)
+    except policy.PolicyError as error:
+        raise WorkflowError(str(error)) from error
     with _lock(path):
         state = _read_state(path)
         if state is not None:
             current = _describe(root, state)
             if state["task"] == task and state["spec"] == relative:
+                for key, value in requested.items():
+                    if current[key] != value:
+                        raise WorkflowError(f"Active task {task} uses {key} {current[key]}, requested {value}.")
                 return current
             if current["phase"] != "done":
                 raise WorkflowError(f"Task {state['task']} is still active in this worktree.")
-        state = {"schema": 1, "task": task, "spec": relative,
-                 "baseline": _snapshot(root, exclude=relative)["snapshot"]}
+        dirty = {}
+        baseline = _snapshot(root, exclude=relative, details=dirty)
+        fingerprints = {name: _worktree_file(root.resolve() / name) for name in dirty}
+        state = {"schema": 1, "task": task, "spec": relative, "task_instance": uuid4().hex, **settings,
+                 "baseline": baseline["snapshot"], "baseline_commit": baseline["commit"],
+                 "baseline_files": fingerprints}
         _write_state(path, state)
         return _describe(root, state)
 
 
-def pending_approval(root: Path, task: str) -> str:
+def _approval_digest(root: Path, state: dict) -> str:
+    spec = _spec_path(root, state["spec"])
+    content = _config(root)
+    actual = _digest(spec, state, content)
+    if actual is None:
+        raise WorkflowError("The specification is missing or empty.")
+    _require_valid(root, state, content)
+    if actual != _digest(spec, state, _config(root)):
+        raise WorkflowError("The specification or check policy changed during validation. Review it again.")
+    return actual
+
+
+def pending_approval(root: Path, task: str, *, with_context: bool = False) -> str | tuple[str, str, str]:
     state = _require_state(_state_path(root))
     if state["task"] != task:
         raise WorkflowError(f"Active task is {state['task']}, not {task}.")
-    digest = _spec_digest(_spec_path(root, state["spec"]))
-    if digest is None:
-        raise WorkflowError("The specification is missing or empty.")
-    return digest
+    digest = _approval_digest(root, state)
+    _require_approval_baseline(root, state)
+    return (digest, state["task"], state["spec"]) if with_context else digest
+
+
+def _require_approval_baseline(root: Path, state: dict) -> None:
+    if state.get("approved") is None and _baseline(root, state)["snapshot"] != state["baseline"]:
+        raise WorkflowError("The worktree changed outside the specification and checks policy before approval. Restore the baseline first.")
 
 
 def approve(root: Path, task: str, *, expected: str | None = None) -> dict:
-    """Approve the active specification bytes on behalf of the terminal caller."""
+    """Approve the exact spec, task dimensions and verification configuration."""
     path = _state_path(root)
     with _lock(path):
         state = _require_state(path)
         if state["task"] != task:
             raise WorkflowError(f"Active task is {state['task']}, not {task}.")
-        actual = _spec_digest(_spec_path(root, state["spec"]))
-        if actual is None:
-            raise WorkflowError("The specification is missing or empty.")
+        if expected is not None and _digest(_spec_path(root, state["spec"]), state, _config(root)) != expected:
+            raise WorkflowError("The specification or check policy changed during confirmation. Review it and try again.")
+        actual = _approval_digest(root, state)
         if expected is not None and actual != expected:
-            raise WorkflowError("The specification changed during confirmation. Review it and try again.")
+            raise WorkflowError("The specification or check policy changed during confirmation. Review it and try again.")
         prior = state.get("approved")
         if prior == actual:
             return _describe(root, state)
-        if prior is None and _snapshot(root, exclude=state["spec"])["snapshot"] != state["baseline"]:
-            raise WorkflowError("The worktree changed outside the specification before approval. Restore the baseline first.")
+        _require_approval_baseline(root, state)
         state["approved"] = actual
-        for key in ("verification", "complete", "verification_error"):
+        for key in ("verification", "evidence", "complete", "verification_error"):
             state.pop(key, None)
         _write_state(path, state)
         return _describe(root, state)
@@ -338,70 +419,321 @@ def cancel(root: Path, task: str) -> dict:
     return _describe(root, None)
 
 
-def _run_checks(root: Path, commands: list[list[str]], timeout: int) -> None:
-    for index, command in enumerate(commands, start=1):
-        print(f"Running verification command {index}: {json.dumps(command, ensure_ascii=True)}", flush=True)
+def _run_checks(root: Path, commands: dict, timeout: int, log_directory: Path, output,
+                *, expected_exit: int = 0) -> dict:
+    log_directory.mkdir(parents=True)
+    checks = {}
+    for name, command in commands.items():
+        print(f"Running verification command {name}: {command[0]}", file=output, flush=True)
         executable = shutil.which(command[0]) if os.name == "nt" else None
+        log = log_directory / f"{len(checks) + 1}.log"
         try:
-            result = subprocess.run([executable or command[0], *command[1:]], cwd=root, check=False,
-                                    timeout=timeout)
+            with log.open("wb") as stream:
+                result = subprocess.run([executable or command[0], *command[1:]], cwd=root, check=False,
+                                        timeout=timeout, stdout=stream, stderr=subprocess.STDOUT)
         except subprocess.TimeoutExpired as error:
-            raise WorkflowError(f"Verification command {index} timed out after {timeout} seconds.") from error
+            raise WorkflowError(f"Verification command {name} timed out after {timeout} seconds. Log: {log}") from error
         except OSError as error:
-            raise WorkflowError(f"Could not start verification command {index}: {error}") from error
-        if result.returncode != 0:
-            raise WorkflowError(f"Verification command {index} exited with status {result.returncode}.")
+            raise WorkflowError(f"Could not start verification command {name}: {error}. Log: {log}") from error
+        finally:
+            if log.is_file():
+                with log.open(encoding="utf-8", errors="replace") as stream:
+                    encoding = getattr(output, "encoding", None) or "utf-8"
+                    for line in stream:
+                        output.write(line.encode(encoding, errors="replace").decode(encoding))
+                output.flush()
+        if result.returncode != expected_exit:
+            raise WorkflowError(f"Verification command {name} exited with status {result.returncode}; "
+                                f"expected {expected_exit}. Log: {log}")
+        checks[name] = {"status": "passed", "exit_code": result.returncode, "log": str(log)}
+    return checks
 
 
-def verify(root: Path) -> dict:
-    """Run the configured checks and save evidence for the exact state they checked."""
+def _baseline_signature(state: dict, checks: dict) -> str:
+    name, expected = policy.BASELINE_CHECKS[policy.dimensions(state)["kind"]]
+    payload = [state["baseline"], name, expected, checks["commands"][name], checks["timeout"]]
+    return hashlib.sha256(json.dumps(payload).encode("utf-8")).hexdigest()
+
+
+def capture_baseline(root: Path, *, log_output=None) -> dict:
+    """Run the approved policy's reproduction or regression command at the starting product state."""
     path = _state_path(root)
     with _lock(path):
         state = _require_state(path)
-        spec = _spec_path(root, state["spec"])
-        approved = state.get("approved")
-        if approved is None or _spec_digest(spec) != approved:
-            raise WorkflowError("Approve the current specification before running verification.")
-        for key in ("verification", "complete", "verification_error"):
-            state.pop(key, None)
-        _write_state(path, state)
+        requirement = policy.BASELINE_CHECKS.get(policy.dimensions(state)["kind"])
+        if requirement is None:
+            raise WorkflowError("Only bugfix and refactor tasks require a baseline check.")
+        before = _baseline(root, state)
+        if before["snapshot"] != state["baseline"]:
+            raise WorkflowError("Restore the starting product baseline before capturing the check.")
+        config = _config(root)
         try:
-            config = _config(root)
-            commands, manual, timeout = _read_checks(config)
-            before = _snapshot(root, config=config)
-            raw_spec = _spec_digest(spec, ignore_progress=False)
-            if _spec_digest(spec) != approved:
-                raise WorkflowError("The specification changed before verification started. Approve it again.")
-            _run_checks(root, commands, timeout)
-            after = _snapshot(root)
-            if after != before or _spec_digest(spec, ignore_progress=False) != raw_spec:
-                raise WorkflowError("The worktree, specification, or checks changed during verification. Run verify again.")
-        except WorkflowError as error:
-            state["verification_error"] = str(error)
-            _write_state(path, state)
-            raise
-        state["verification"] = {**after, "spec": raw_spec, "manual": manual}
+            checks = policy.verification_config(config, state)
+        except policy.PolicyError as error:
+            raise WorkflowError(str(error)) from error
+        spec = _spec_path(root, state["spec"])
+        raw_spec = _spec_digest(spec, ignore_progress=False)
+        name, expected_exit = requirement
+        location = path.parent / "checks" / uuid4().hex
+        results = _run_checks(root, {name: checks["commands"][name]}, checks["timeout"], location,
+                              sys.stdout if log_output is None else log_output, expected_exit=expected_exit)
+        if before != _baseline(root, state) or _config(root) != config or _spec_digest(spec, ignore_progress=False) != raw_spec:
+            raise WorkflowError("The worktree, specification, or checks changed during baseline capture.")
+        state["baseline_check"] = {"signature": _baseline_signature(state, checks), "check": name, **results[name]}
         _write_state(path, state)
         return _describe(root, state)
 
 
-def complete(root: Path, attestations: tuple[str, ...] = ()) -> dict:
-    """Record completion only when automatic results and manual checks are current."""
+def verify(root: Path, *, log_output=None) -> dict:
+    """Run every approved check and save evidence for the exact source and plan it checked."""
     path = _state_path(root)
     with _lock(path):
         state = _require_state(path)
-        current = _describe(root, state)
-        if current["phase"] == "done":
-            return current
-        if current["phase"] != "verified":
-            raise WorkflowError("Current verification is required before completing the task.")
-        expected = set(current["pending_manual"])
-        provided = set(attestations)
+        spec = _spec_path(root, state["spec"])
+        config = _config(root)
+        approved = state.get("approved")
+        if approved is None or _digest(spec, state, config) != approved:
+            raise WorkflowError("Approve the current specification and check policy before running verification.")
+        for key in ("verification", "evidence", "complete", "verification_error"):
+            state.pop(key, None)
+        _write_state(path, state)
+        try:
+            assessed = _require_valid(root, state, config)
+            if unchecked := [key for key, checked in assessed["tasks"].items() if not checked]:
+                raise WorkflowError(f"Complete the unchecked tasks before verifying: {', '.join(unchecked)}.")
+            if assessed["kind"] in ("research", "review") and _baseline(root, state)["snapshot"] != state["baseline"]:
+                raise WorkflowError(f"The product changed during this read-only {assessed['kind']} task.")
+            checked = assessed["checks"]
+            id_ = uuid4().hex
+            log_directory = path.parent / "checks" / id_
+            started_files = {}
+            before = _snapshot(root, config=config, details=started_files)
+            raw_spec = _spec_digest(spec, ignore_progress=False)
+            if _digest(spec, state, _config(root)) != approved:
+                raise WorkflowError("The specification or checks changed before verification started. Approve them again.")
+            checks = _run_checks(root, checked["commands"], checked["timeout"], log_directory,
+                                 sys.stdout if log_output is None else log_output)
+            finished_files = {}
+            after = _snapshot(root, details=finished_files)
+            if after != before or _spec_digest(spec, ignore_progress=False) != raw_spec:
+                changed = sorted(name for name in started_files.keys() | finished_files.keys()
+                                 if started_files.get(name) != finished_files.get(name))
+                if _config(root) != config:
+                    changed.append(CHECKS.as_posix())
+                if _spec_digest(spec, ignore_progress=False) != raw_spec:
+                    changed.append(state["spec"])
+                if before["commit"] != after["commit"]:
+                    changed.append("HEAD")
+                detail = ", ".join(dict.fromkeys(changed))
+                raise WorkflowError("The worktree, specification, or checks changed during verification."
+                                    + (f" Changed: {detail}." if detail else "") + " Run verify again.")
+        except WorkflowError as error:
+            state["verification_error"] = str(error)
+            _write_state(path, state)
+            raise
+        state["verification"] = {**after, "id": id_, "spec": raw_spec, "manual": checked["manual"],
+                                 "checks": checks, "log_directory": str(log_directory)}
+        _write_state(path, state)
+        return _describe(root, state)
+
+
+def _changed_implementation(root: Path, state: dict) -> set[str]:
+    baseline = state.get("baseline_commit")
+    git_args = ["diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames",
+                "--ignore-submodules=none", "-z"]
+    if baseline:
+        paths = _git(root, *git_args, baseline, "--", ".")
+    else:
+        paths = _git(root, *git_args, "--cached", "--", ".") + _git(root, *git_args, "--", ".")
+        if _git(root, "rev-parse", "--verify", "--quiet", "HEAD", missing_head=True).strip():
+            paths += _git(root, "ls-files", "-z", "--")
+    paths += _git(root, "ls-files", "--others", "--exclude-standard", "-z", "--")
+    return {os.fsdecode(name) for name in paths.split(b"\0") if name} | state.get("baseline_files", {}).keys()
+
+
+def _evidence_path(root: Path, name: str) -> Path:
+    if name.startswith("@evidence/"):
+        local = _state_path(root).parent / "evidence"
+        if local.resolve() != local:
+            raise WorkflowError("The worktree evidence directory cannot be a symbolic link.")
+        return _spec_path(local, name.removeprefix("@evidence/"))
+    return _spec_path(root, name)
+
+
+def _worktree_file(path: Path) -> str:
+    if path.is_dir() and not path.is_symlink() and (path / ".git").exists():
+        return "gitlink:" + _git(path, "rev-parse", "--verify", "HEAD").strip().decode("ascii")
+    return _file_digest(path).hex() if path.is_file() or path.is_symlink() else "deleted"
+
+
+def _implementation_fingerprint(root: Path, name: str) -> str:
+    return _worktree_file(_evidence_path(root, name))
+
+
+def _review_fingerprint(root: Path, name: str) -> str:
+    path = _evidence_path(root, name)
+    if not path.is_file():
+        raise WorkflowError(f"Review evidence is missing: {name}.")
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as error:
+        raise WorkflowError(f"Could not read review evidence {name}: {error}.") from error
+    if not content.strip():
+        raise WorkflowError(f"Review evidence is empty: {name}.")
+    return _file_digest(path).hex()
+
+
+def _evidence_issues(root: Path, state: dict, assessed: dict) -> list[str]:
+    issues = list(assessed["issues"])
+    if issues:
+        return issues
+    evidence = state.get("evidence", {})
+    obligations = dict(assessed["requirements"])
+    if assessed["checks"]["review"]:
+        obligations[policy.TASK_REVIEW] = {"review": True, "checks": []}
+    for name, requirement in obligations.items():
+        proof = evidence.get(name, {})
+        if name != policy.TASK_REVIEW:
+            files = proof.get("implementation", {})
+            try:
+                current = all(fingerprint == _implementation_fingerprint(root, file)
+                              for file, fingerprint in files.items())
+            except (OSError, WorkflowError):
+                current = False
+            if not files or not current:
+                issues.append(f"Record current implementation evidence for {name}.")
+            if missing := set(requirement["checks"]) - set(proof.get("checks", [])):
+                issues.append(f"Link successful checks for {name}: {', '.join(sorted(missing))}.")
+        if requirement["review"]:
+            review = proof.get("review")
+            if review:
+                try:
+                    if review["fingerprint"] != _review_fingerprint(root, review["path"]):
+                        review = None
+                except (OSError, WorkflowError):
+                    review = None
+            if not review:
+                issues.append(f"Record current independent review evidence for {name}.")
+            elif name != policy.TASK_REVIEW and assessed["risk"] == "high" and review["source"] != "human":
+                issues.append(f"Get human review confirmation for high-risk requirement {name}.")
+    return issues
+
+
+def _prepare_evidence(root: Path, state: dict, requirement: str, *, implementation=(), checks=(),
+                      review=None, reviewer=None, manual=(), review_source=None) -> tuple[str, dict]:
+    current = _describe(root, state)
+    if current["phase"] not in ("verified", "done"):
+        raise WorkflowError("Current verification is required before recording evidence.")
+    assessed = _require_valid(root, state, _config(root))
+    obligation = assessed["requirements"].get(requirement)
+    if requirement == policy.TASK_REVIEW and assessed["checks"]["review"]:
+        obligation = {"checks": [], "manual": [], "review": True}
+    if obligation is None:
+        raise WorkflowError(f"Unknown requirement: {requirement}.")
+    if not (implementation or checks or review or manual):
+        raise WorkflowError("Provide implementation paths, check IDs, manual checks, or a review artifact.")
+    if requirement == policy.TASK_REVIEW and implementation:
+        raise WorkflowError("Link implementation evidence to a specific requirement.")
+    if set(checks) - set(obligation["checks"]):
+        raise WorkflowError(f"Link only approved verification IDs for {requirement}.")
+    if set(checks) - state["verification"]["checks"].keys():
+        raise WorkflowError("Some verification IDs have no successful result in the current receipt.")
+    if set(manual) - set(obligation["manual"]):
+        raise WorkflowError(f"Link only approved manual check names for {requirement}.")
+    if bool(review) != bool(reviewer) or bool(review) != bool(review_source):
+        raise WorkflowError("Record the review artifact, reviewer identity, and review source together.")
+    if review and (not obligation["review"] or review_source not in ("human", "session") or not reviewer.strip()):
+        raise WorkflowError(f"Review evidence for {requirement} needs an approved review and a human or session identity.")
+    if review and review_source == "session" and reviewer.strip().casefold() in ("self", "same", "implementer", "agent"):
+        raise WorkflowError("Record the identity of an independent reviewer session.")
+    changed = _changed_implementation(root, state) if implementation else set()
+    spec_path = _spec_path(root, state["spec"])
+    files = {}
+    read_only = assessed["kind"] in ("research", "review")
+    starting = state.get("baseline_files", {})
+    for name in implementation:
+        path = _evidence_path(root, name)
+        if name.startswith("@evidence/"):
+            if not read_only or not path.is_file():
+                raise WorkflowError(f"Only existing research and review reports can be linked from @evidence: {name}.")
+        elif path.is_relative_to(spec_path) or (read_only and not path.is_file()):
+            raise WorkflowError(f"Use a changed implementation path or an existing research or review artifact: {name}.")
+        fingerprint = _worktree_file(path)
+        if not read_only:
+            relative = path.relative_to(root.resolve()).as_posix()
+            if relative not in changed or starting.get(relative) == fingerprint:
+                raise WorkflowError(f"Use a changed implementation path: {name}.")
+        files[name] = fingerprint
+    prior = state.get("evidence", {}).get(requirement, {})
+    record = dict(prior)
+    record["implementation"] = {**prior.get("implementation", {}), **files}
+    record["checks"] = sorted(set(prior.get("checks", ())) | set(checks))
+    record["manual"] = sorted(set(prior.get("manual", ())) | set(manual))
+    if review:
+        record["review"] = {"path": review, "reviewer": reviewer.strip(), "source": review_source,
+                            "fingerprint": _review_fingerprint(root, review)}
+    token_data = [state["verification"]["id"], requirement, record]
+    token = hashlib.sha256(json.dumps(token_data, sort_keys=True).encode("utf-8")).hexdigest()
+    return token, record
+
+
+def pending_evidence(root: Path, requirement: str, *, with_context: bool = False, **fields) -> str | tuple[str, str, str]:
+    state = _require_state(_state_path(root))
+    token, _ = _prepare_evidence(root, state, requirement, **fields)
+    return (token, state["task"], state["spec"]) if with_context else token
+
+
+def record_evidence(root: Path, requirement: str, *, expected: str | None = None, **fields) -> dict:
+    """Link implementation and review artifacts to a named requirement and the current receipt."""
+    path = _state_path(root)
+    with _lock(path):
+        state = _require_state(path)
+        token, record = _prepare_evidence(root, state, requirement, **fields)
+        if expected is not None and expected != token:
+            raise WorkflowError("The verification or evidence changed during confirmation. Review it again.")
+        records = state.setdefault("evidence", {})
+        if records.get(requirement) != record:
+            records[requirement] = record
+            state.pop("complete", None)
+            _write_state(path, state)
+        return _describe(root, state)
+
+
+def _completion_token(root: Path, state: dict, attestations: tuple[str, ...]) -> str:
+    current = _describe(root, state)
+    if current["phase"] not in ("verified", "done"):
+        raise WorkflowError("Current verification is required before completing the task.")
+    if current["pending_evidence"]:
+        raise WorkflowError("Verification evidence is incomplete:\n- " + "\n- ".join(current["pending_evidence"]))
+    expected = set(state["verification"]["manual"])
+    provided = set(attestations)
+    if current["phase"] != "done" or provided:
         if provided - expected:
             raise WorkflowError(f"Unknown manual checks: {', '.join(sorted(provided - expected))}.")
         if expected - provided:
             raise WorkflowError(f"Manual checks still awaiting confirmation: {', '.join(sorted(expected - provided))}.")
-        state["complete"] = True
+    payload = [state["verification"]["id"], state.get("evidence"), sorted(provided)]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def pending_completion(root: Path, attestations: tuple[str, ...] = (),
+                       *, with_context: bool = False) -> str | tuple[str, str, str]:
+    state = _require_state(_state_path(root))
+    token = _completion_token(root, state, attestations)
+    return (token, state["task"], state["spec"]) if with_context else token
+
+
+def complete(root: Path, attestations: tuple[str, ...] = (), *, expected: str | None = None) -> dict:
+    """Record completion only with current approvals, mapped checks, and manual acceptance."""
+    path = _state_path(root)
+    with _lock(path):
+        state = _require_state(path)
+        token = _completion_token(root, state, attestations)
+        if expected is not None and token != expected:
+            raise WorkflowError("The verification or evidence changed during confirmation. Confirm completion again.")
+        current = _describe(root, state)
+        if current["phase"] == "done":
+            return current
+        state["complete"] = {"receipt": state["verification"]["id"], "manual": sorted(set(attestations))}
         _write_state(path, state)
-        current.update(phase="done", message="Task complete with current verification.", pending_manual=[])
-        return current
+        return _describe(root, state)

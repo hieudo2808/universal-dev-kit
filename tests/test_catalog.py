@@ -28,6 +28,11 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(catalog.CatalogError):
                 catalog.unpack(KIT, "matt-pocock", destination)
 
+    def test_agent_workflows_exclude_github_actions(self):
+        entries = catalog.inventory(KIT, "gsd", "workflow")
+        self.assertTrue(entries)
+        self.assertFalse(any(item["path"].startswith(".github/workflows/") for item in entries))
+
     def test_rejects_traversal_and_altered_content(self):
         with self.assertRaises(catalog.CatalogError):
             catalog.read_asset(KIT, "matt-pocock", "../openspec/LICENSE")

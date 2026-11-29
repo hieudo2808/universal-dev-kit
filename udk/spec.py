@@ -1,9 +1,10 @@
 """Create drafts from the bundled OpenSpec schema templates."""
 
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import catalog, workflow
+from . import catalog, policy, workflow
 
 TEMPLATES = {
     "proposal.md": "proposal",
@@ -34,12 +35,15 @@ def scaffold(kit: Path, root: Path, task: str, relative: str) -> None:
             path = stage / relative.format(task=task)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(_starter(kit, template), encoding="utf-8")
+        (stage / policy.TRACE).write_text(
+            json.dumps({"requirements": [], "decisions": []}, indent=2) + "\n", encoding="utf-8"
+        )
         stage.rename(destination)
 
 
 def require_filled_draft(kit: Path, root: Path, task: str) -> None:
+    """Validate scaffold contents for callers of the original API."""
     draft = root / "openspec" / "changes" / task
-    for relative, template in TEMPLATES.items():
-        path = draft / relative.format(task=task)
-        if path.is_file() and path.read_text(encoding="utf-8").strip() == _starter(kit, template).strip():
-            raise workflow.WorkflowError(f"Fill in the specification draft before approving: {path.relative_to(root)}")
+    issues = policy.specification(draft)["issues"]
+    if issues:
+        raise workflow.WorkflowError("Fill in the specification draft before approving:\n- " + "\n- ".join(issues))
