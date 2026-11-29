@@ -131,7 +131,10 @@ người dùng gõ:
 - Tin nhắn khác: yêu cầu bị rút. Agent xử lý ý người dùng rồi xin lại.
 - Gói thay đổi sau khi trình bày: approval không được ghi.
 
-Chữ "ok" đứng một mình không được tính. Câu trả lời qua công cụ chọn đáp án
+Chữ "ok" đứng một mình không được tính. Gọi `workflow.approve(source="chat")`
+mà không có yêu cầu đang chờ và grant do hook ký sẽ bị từ chối. Vì grant được
+tạo trong cùng mã nguồn, đây là rào cản thêm, không phải cách ly: shell gate và
+audit vẫn là lớp phát hiện chính. Câu trả lời qua công cụ chọn đáp án
 của host không đi qua hook prompt nên không được tính. Manual check, human
 review, huỷ task đã duyệt và việc xem lại các lần chạm nội bộ UDK dùng cùng
 cơ chế: lệnh trả mã 3, người dùng trả lời, agent chạy lại đúng lệnh đó.
@@ -150,8 +153,15 @@ thay đổi so với lúc bắt đầu (bỏ qua spec và `checks.json`). Vượ
 `fast_track.max_lines` (mặc định 30), có file nhị phân, hoặc đụng đường dẫn
 nhạy cảm (migration, auth/security/secret, `.env`, `.github/workflows/`,
 lockfile, OpenAPI/Swagger, `.proto`, `.graphql`, `.sql`) thì `verify` từ chối
-và agent phải `request-approval`. Thêm mẫu riêng bằng
+và agent phải `request-approval`. Lời duyệt của người dùng lúc đó thay cho
+lần tự duyệt, nên `verify` không còn áp giới hạn Fast Track. Thêm mẫu riêng bằng
 `"fast_track": {"max_lines": 30, "sensitive": ["regex"]}` trong `checks.json`.
+
+## Commit trước verify
+
+`verify` ở CLI từ chối khi worktree còn thay đổi chưa commit (kể cả file mới),
+vì thứ được bàn giao là branch đã commit. `--allow-dirty` bỏ qua kiểm tra này
+và chỉ dùng khi người dùng yêu cầu. Task research và review không bị áp dụng.
 
 ## Archive
 

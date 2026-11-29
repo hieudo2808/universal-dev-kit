@@ -4,7 +4,9 @@
 import argparse
 import hashlib
 import json
+import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -120,6 +122,9 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--reason", required=True, help="Why this change fits the Fast Track scope.")
         elif name == "status":
             command.add_argument("--require-done", action="store_true", help="Return nonzero unless current state is DONE.")
+        elif name == "verify":
+            command.add_argument("--allow-dirty", action="store_true",
+                                 help="Verify uncommitted changes (only when the user asked for it).")
         elif name == "evidence":
             command.add_argument("requirement", help="Requirement ID from the trace, or @task for overall review.")
             command.add_argument("--implementation", action="append", default=[], metavar="PATH")
@@ -236,6 +241,20 @@ def _start(args: argparse.Namespace, project: Path) -> dict:
     return {**result, "notes": notes}
 
 
+def _require_committed(project: Path) -> None:
+    """The handoff is the committed task branch, so verification checks committed work."""
+    state = workflow.status(project)
+    if state.get("kind") in ("research", "review"):
+        return  # Read-only tasks keep the product unchanged; their reports live in Git metadata.
+    output = subprocess.run(["git", "-C", str(project), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
+                            capture_output=True, check=True).stdout
+    names = [os.fsdecode(entry[3:]) for entry in output.split(b"\0") if len(entry) > 3]
+    if names:
+        shown = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
+        raise workflow.WorkflowError(f"Commit the work before verify (git add -A, then git commit): {shown}. "
+                                     "Use --allow-dirty only if the user asked to verify uncommitted changes.")
+
+
 def _tamper_acknowledged(project: Path, task: str) -> None:
     events = workflow.tamper_events(project)
     if not events:
@@ -277,6 +296,8 @@ def _workflow_command(args: argparse.Namespace) -> int:
                      hashlib.sha256(f"cancel:{args.task}:{state.get('spec')}".encode()).hexdigest())
         result = workflow.cancel(project, args.task)
     elif args.command == "verify":
+        if not args.allow_dirty:
+            _require_committed(project)
         result = workflow.verify(project, log_output=sys.stderr if args.json else None)
     elif args.command == "baseline":
         result = workflow.capture_baseline(project, log_output=sys.stderr if args.json else None)

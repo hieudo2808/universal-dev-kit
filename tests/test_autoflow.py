@@ -137,6 +137,23 @@ class ChatApprovalTests(Repository):
         with self.assertRaisesRegex(workflow.WorkflowError, "source"):
             workflow.approve(self.root, "task")
 
+    def test_direct_chat_approval_needs_hook_grant(self):
+        self.change()
+        with self.assertRaisesRegex(workflow.WorkflowError, "prompt hook"):
+            workflow.approve(self.root, "task", source="chat")
+        pending = workflow.request_approval(self.root, "task")
+        self.assertEqual(pending["pending_request"]["kind"], "approve")
+        with self.assertRaisesRegex(workflow.WorkflowError, "prompt hook"):
+            workflow.approve(self.root, "task", source="chat")
+        state = json.loads(workflow._state_path(self.root).read_text())
+        forged = {"kind": workflow.GRANT, "token": state["pending"]["token"], "at": state["pending"]["at"],
+                  "detail": "x", "mac": "0" * 64}
+        with self.assertRaisesRegex(workflow.WorkflowError, "prompt hook"):
+            workflow.approve(self.root, "task", source="chat", grant=forged)
+        self.assertEqual(workflow.status(self.root)["phase"], "clarify")
+        self.assertTrue(workflow.grant_from_prompt(self.root, "duyệt", "claude")["granted"])
+        self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+
     def test_confirmation_tokens(self):
         self.change()
         workflow.request_confirmation(self.root, "token-1", "the manual check")
@@ -147,6 +164,21 @@ class ChatApprovalTests(Repository):
 
 
 class FastTrackTests(Repository):
+    def test_oversized_fast_track_moves_to_chat_approval(self):
+        self.fast_track()
+        workflow.approve(self.root, "tiny", source="self", detail="one line")
+        (self.root / "big.txt").write_text("".join(f"{n}\n" for n in range(46)), encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, "self-approval"):
+            workflow.verify(self.root, log_output=io.StringIO())
+        pending = workflow.request_approval(self.root, "tiny")
+        self.assertEqual(pending["approval_source"], "self")
+        self.assertEqual(pending["pending_request"]["kind"], "approve")
+        self.assertTrue(workflow.grant_from_prompt(self.root, "đồng ý", "codex")["granted"])
+        self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+        self.assertEqual(workflow.verify(self.root, log_output=io.StringIO())["phase"], "verified")
+        again = workflow.request_approval(self.root, "tiny")
+        self.assertIsNone(again["pending_request"])  # Already approved by the user.
+
     def test_self_approval_only_for_fast_track(self):
         self.change()
         with self.assertRaisesRegex(workflow.WorkflowError, "Fast Track"):
@@ -197,6 +229,27 @@ class ShellGateTests(unittest.TestCase):
                         "echo {} | python devkit.py hook --host claude --event prompt",
                         "type %USERPROFILE%\\.universal-dev-kit\\secret"):
             self.assertEqual(self.verdict(command, phase="approved"), "tamper", command)
+
+
+class VerifyCommitTests(Repository):
+    def cli(self, *args):
+        return subprocess.run([sys.executable, "-B", str(KIT / "devkit.py"), *args], cwd=self.root,
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def test_cli_verify_requires_committed_work(self):
+        folder = self.change()
+        workflow.approve(self.root, "task", source="terminal")
+        (folder / "tasks.md").write_text("- [x] 1.1 Update the app\n", encoding="utf-8")
+        (self.root / "app.txt").write_text("new\n", encoding="utf-8")
+        refused = self.cli("verify")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("Commit the work before verify", refused.stderr)
+        self.assertIn("app.txt", refused.stderr)
+        self.assertEqual(self.cli("verify", "--allow-dirty").returncode, 0)
+        commit(self.root, "work")
+        passed = self.cli("verify")
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("VERIFIED", passed.stdout)
 
 
 class HookTests(Repository):

@@ -431,12 +431,14 @@ def _require_approval_baseline(root: Path, state: dict) -> None:
 
 
 def approve(root: Path, task: str, *, expected: str | None = None, source: str | None = None,
-            detail: str | None = None) -> dict:
+            detail: str | None = None, grant: dict | None = None) -> dict:
     """Approve the exact spec, task dimensions and verification configuration.
 
     ``source`` records who approved: ``chat`` (the host's prompt hook saw the user's
     reply), ``terminal`` (an interactive confirmation), or ``self`` (an agent's
-    Fast Track self-approval, limited in scope at verification time).
+    Fast Track self-approval, limited in scope at verification time). A ``chat``
+    approval also needs the pending request from ``request_approval`` and the signed
+    grant that ``grant_from_prompt`` issues after reading the user's reply.
     """
     if source not in consent.SOURCES:
         raise WorkflowError("Approval needs a source: chat, terminal, or self.")
@@ -453,8 +455,17 @@ def approve(root: Path, task: str, *, expected: str | None = None, source: str |
         actual = _approval_digest(root, state)
         if expected is not None and actual != expected:
             raise WorkflowError("The specification or check policy changed during confirmation. Review it and try again.")
+        if source == "chat":
+            pending = state.get("pending")
+            if (not isinstance(pending, dict) or pending.get("kind") != "approve" or
+                    pending.get("token") != actual or
+                    not consent.valid(grant, kind=GRANT, token=actual, at=pending.get("at"))):
+                raise WorkflowError("A chat approval must come from the user's reply, recorded by the prompt hook. "
+                                    "Run request-approval and wait for the user.")
         prior = state.get("approved")
-        if prior == actual and consent.valid(state.get("approval"), digest=actual):
+        current = state.get("approval") if isinstance(state.get("approval"), dict) else {}
+        upgrade = current.get("source") == "self" and source != "self"
+        if prior == actual and consent.valid(current, digest=actual) and not upgrade:
             return _describe(root, state)
         _require_approval_baseline(root, state)
         state["approved"] = actual
@@ -464,6 +475,9 @@ def approve(root: Path, task: str, *, expected: str | None = None, source: str |
             state.pop(key, None)
         _write_state(path, state)
         return _describe(root, state)
+
+
+GRANT = "prompt-grant"
 
 
 def _self_approvable(state: dict) -> bool:
@@ -487,7 +501,9 @@ def request_approval(root: Path, task: str) -> dict:
             raise WorkflowError(f"Active task is {state['task']}, not {task}.")
         digest = _approval_digest(root, state)
         _require_approval_baseline(root, state)
-        if state.get("approved") == digest and consent.valid(state.get("approval"), digest=digest):
+        current = state.get("approval") if isinstance(state.get("approval"), dict) else {}
+        if (state.get("approved") == digest and consent.valid(current, digest=digest) and
+                current.get("source") != "self"):
             return _describe(root, state)
         state["pending"] = {"kind": "approve", "token": digest, "code": consent.code(digest),
                             "label": f"approval of {state['spec']} and its verification policy",
@@ -534,8 +550,10 @@ def grant_from_prompt(root: Path, prompt: object, host: str) -> dict | None:
         _drop_pending(path)
         return result
     if pending.get("kind") == "approve":
+        grant = consent.sign({"kind": GRANT, "token": pending.get("token"), "at": pending.get("at"),
+                              "detail": detail})
         try:
-            approve(root, state["task"], expected=pending.get("token"), source="chat", detail=detail)
+            approve(root, state["task"], expected=pending.get("token"), source="chat", detail=detail, grant=grant)
         except WorkflowError as error:
             _drop_pending(path)
             return {**result, "error": str(error)}

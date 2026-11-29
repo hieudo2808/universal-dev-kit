@@ -27,7 +27,8 @@ tells you.
 | Full | Everything else | `udk start ID --kind KIND --risk RISK [--profile P] [--component C]`, write the OpenSpec change, `udk validate`, then `udk request-approval ID` and wait. |
 
 When unsure between tiers, use Full. If a self-approved change grows past the scope,
-`verify` refuses it: run `udk request-approval ID` and wait.
+`verify` refuses it: run `udk request-approval ID`, show the package and the diff, and
+wait. The user's approval replaces the self-approval.
 
 Kinds: feature, bugfix (needs a `repro` check and `udk baseline` before approval),
 refactor (needs a `regression` check and `udk baseline`), research and review
@@ -81,7 +82,8 @@ its technique inside this lifecycle instead.
 ## 6. Verify, evidence, complete, archive
 
 1. Commit the work on the task branch (`git add -A` and `git commit`).
-2. `udk verify`. Read the real output. Fix failures and repeat from step 1.
+2. `udk verify`. It refuses uncommitted work; do not pass `--allow-dirty` unless the
+   user asked. Read the real output. Fix failures and repeat from step 1.
 3. `udk evidence R1 --implementation PATH --check ID` for each requirement.
    Reviews: write the structured JSON from `docs/workflow.md`, then link it.
 4. `udk complete`, adding `--accept NAME` for each manual check. Exit code 3 means it
