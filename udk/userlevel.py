@@ -1,37 +1,48 @@
-"""User-level hooks and instructions, so every repository gets the workflow without per-project setup.
+"""User-level hooks and instructions for the desktop apps, so every repository gets the workflow.
 
-Claude Code normally gets the same hooks from the plugin in this repository
-(.claude-plugin/, hooks/hooks.json). ``install-user --hosts claude`` is the
-fallback for machines that do not use plugins; do not enable both.
+| Host | Hooks | Instructions | Skill |
+|---|---|---|---|
+| claude (Claude app, Code tab) | ~/.claude/settings.json | ~/.claude/rules/universal-dev-kit.md | ~/.agents/skills/universal-dev-kit |
+| codex (Codex app) | ~/.codex/hooks.json, [features] hooks in config.toml | block in ~/.codex/AGENTS.md and ~/.agents/AGENTS.md | ~/.agents/skills/universal-dev-kit |
+| antigravity (Antigravity IDE) | ~/.gemini/config/plugins/universal-dev-kit/ | block in ~/.gemini/GEMINI.md | ~/.agents/skills/universal-dev-kit |
+
+Every entry is marked as managed and ``remove=True`` takes it out again, leaving the user's own
+entries untouched. The plugins in this repository (.claude-plugin/, .codex-plugin/) are the
+alternative for Claude and Codex once the repository is published; do not enable both.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
 MARKER = "devkit.py\" hook --host"
 BLOCK_START = "<!-- universal-dev-kit:begin -->"
 BLOCK_END = "<!-- universal-dev-kit:end -->"
+MANAGED_RULE = "<!-- universal-dev-kit: managed file, remove with install-user --remove -->"
+PLUGIN = "universal-dev-kit"
+CODEX_SHELL = "Bash|shell|exec_command|local_shell|unified_exec|shell_command"
 EVENTS = {
     "claude": {
-        "SessionStart": (None, "session-start"),
+        "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
-        "PreToolUse": ("^(Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell)$", "pre-tool-use"),
-        "PostToolUse": ("^(Bash|PowerShell)$", "post-tool-use"),
+        "PreToolUse": ("Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell", "pre-tool-use"),
+        "PostToolUse": ("Bash|PowerShell", "post-tool-use"),
         "Stop": (None, "stop"),
     },
     "codex": {
-        "SessionStart": (None, "session-start"),
+        "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
-        "PreToolUse": ("^(apply_patch|Edit|Write|Bash|shell|exec_command|local_shell|unified_exec|shell_command)$",
-                       "pre-tool-use"),
-        "PostToolUse": ("^(Bash|shell|exec_command|local_shell|unified_exec|shell_command)$", "post-tool-use"),
+        "PreToolUse": (f"apply_patch|Edit|Write|{CODEX_SHELL}", "pre-tool-use"),
+        "PostToolUse": (CODEX_SHELL, "post-tool-use"),
         "Stop": (None, "stop"),
     },
 }
+ANTIGRAVITY_EDITS = "^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$"
+HOSTS = ("claude", "codex", "antigravity")
 
 
 class UserLevelError(Exception):
@@ -95,14 +106,18 @@ def _hooks(document: dict, kit: Path, host: str, remove: bool) -> dict:
     return document
 
 
-def _block(path: Path, body: str | None) -> None:
+def _block(path: Path, body: str | None) -> bool:
+    """Add or remove the managed block. Returns whether the file was touched."""
+    if not path.exists() and body is None:
+        return False
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    text = re.sub(rf"\n?{re.escape(BLOCK_START)}.*?{re.escape(BLOCK_END)}\n?", "\n", text, flags=re.DOTALL).strip()
+    pattern = rf"\n*{re.escape(BLOCK_START)}.*?{re.escape(BLOCK_END)}\n?"
+    text = re.sub(pattern, "\n", text, flags=re.DOTALL).rstrip()
     if body:
         text = (text + "\n\n" if text else "") + f"{BLOCK_START}\n{body}\n{BLOCK_END}"
-    if text or path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text + "\n" if text else "", encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text + "\n" if text else "", encoding="utf-8")
+    return True
 
 
 def _codex_features(path: Path, remove: bool) -> None:
@@ -121,39 +136,85 @@ def _codex_features(path: Path, remove: bool) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+def _pointer(kit: Path) -> str:
+    return (f"For any task in a Git repository, read and follow "
+            f"`{(kit / 'skills/universal-dev-kit/SKILL.md').as_posix()}` before changing files. "
+            f"Run its CLI as `python \"{(kit / 'devkit.py').as_posix()}\"`.")
+
+
 def _skill(kit: Path) -> str:
-    skill = (kit / "skills" / "universal-dev-kit" / "SKILL.md").as_posix()
-    return (f"---\nname: universal-dev-kit\ndescription: Required workflow for every change in a Git repository: "
-            f"classify, specify, get approval, implement, verify, and hand off.\n---\n\n"
-            f"Read and follow `{skill}`. Run the CLI as `python \"{(kit / 'devkit.py').as_posix()}\"`.\n")
+    return ("---\nname: universal-dev-kit\ndescription: Required workflow for every change in a Git repository. "
+            "Classify the request, specify it, get approval in chat, implement, verify, and hand off. "
+            "Use it at the start of every task that could edit files.\n---\n\n"
+            f"{_pointer(kit)}\n")
+
+
+def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
+    if remove:
+        if (folder / "plugin.json").is_file() and _load(folder / "plugin.json").get("name") == PLUGIN:
+            shutil.rmtree(folder)
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    _save(folder / "plugin.json", {"name": PLUGIN, "version": "2.0.0", "disabled": False,
+                                   "description": "Universal Dev Kit: spec-first workflow with approval in chat."})
+
+    def handler(event: str) -> dict:
+        command = _command(kit, "antigravity", event)
+        return {"type": "command", "command": command, "commandWindows": command, "timeout": 60}
+
+    events = {
+        "PreInvocation": [handler("prompt")],
+        "PreToolUse": [{"matcher": ANTIGRAVITY_EDITS, "hooks": [handler("pre-tool-use")]}],
+        "Stop": [handler("stop")],
+    }
+    _save(folder / "hooks.json", {PLUGIN: events})
+    _save(folder / "hooks" / "hooks.json", {"hooks": events})
 
 
 def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Path | None = None) -> dict:
     home = home or Path.home()
-    unknown = set(hosts) - EVENTS.keys()
+    unknown = set(hosts) - set(HOSTS)
     if not hosts or unknown:
-        raise UserLevelError(f"Choose from: {', '.join(EVENTS)}.")
-    done = {}
-    pointer = (f"For any task in a Git repository, read and follow `{(kit / 'skills/universal-dev-kit/SKILL.md').as_posix()}`. "
-               f"Run its CLI as `python \"{(kit / 'devkit.py').as_posix()}\"`.")
+        raise UserLevelError(f"Choose from: {', '.join(HOSTS)}.")
+    kit = kit.resolve()
+    changed: dict[str, list[str]] = {}
+    pointer = None if remove else _pointer(kit)
     for host in hosts:
-        if host == "codex":
-            folder = home / ".codex"
-            hooks_file = folder / "hooks.json"
-            _save(hooks_file, _hooks(_load(hooks_file), kit, host, remove))
-            _codex_features(folder / "config.toml", remove)
-            _block(folder / "AGENTS.md", None if remove else pointer)
-            skill = folder / "skills" / "universal-dev-kit" / "SKILL.md"
-        else:
-            folder = home / ".claude"
-            settings = folder / "settings.json"
+        files = []
+        if host == "claude":
+            settings = home / ".claude" / "settings.json"
             _save(settings, _hooks(_load(settings), kit, host, remove))
-            _block(folder / "CLAUDE.md", None if remove else pointer)
-            skill = folder / "skills" / "universal-dev-kit" / "SKILL.md"
-        if remove:
-            skill.unlink(missing_ok=True)
+            files.append(str(settings))
+            rule = home / ".claude" / "rules" / "universal-dev-kit.md"
+            if remove:
+                if rule.is_file() and MANAGED_RULE in rule.read_text(encoding="utf-8"):
+                    rule.unlink()
+            else:
+                rule.parent.mkdir(parents=True, exist_ok=True)
+                rule.write_text(f"{MANAGED_RULE}\n# Universal Dev Kit\n\n- {pointer}\n", encoding="utf-8")
+            files.append(str(rule))
+        elif host == "codex":
+            hooks_file = home / ".codex" / "hooks.json"
+            _save(hooks_file, _hooks(_load(hooks_file), kit, host, remove))
+            _codex_features(home / ".codex" / "config.toml", remove)
+            files += [str(hooks_file), str(home / ".codex" / "config.toml")]
+            for agents in (home / ".codex" / "AGENTS.md", home / ".agents" / "AGENTS.md"):
+                if _block(agents, pointer):
+                    files.append(str(agents))
         else:
-            skill.parent.mkdir(parents=True, exist_ok=True)
-            skill.write_text(_skill(kit), encoding="utf-8")
-        done[host] = {"folder": str(folder), "removed": remove}
-    return {"hosts": done, "note": "Restart the host app and approve its hook prompt if it asks."}
+            folder = home / ".gemini" / "config" / "plugins" / PLUGIN
+            _antigravity(kit, folder, remove)
+            files.append(str(folder))
+            if _block(home / ".gemini" / "GEMINI.md", pointer):
+                files.append(str(home / ".gemini" / "GEMINI.md"))
+        changed[host] = files
+    skill = home / ".agents" / "skills" / PLUGIN / "SKILL.md"
+    if remove:
+        if set(hosts) == set(HOSTS) and skill.is_file() and _pointer(kit) in skill.read_text(encoding="utf-8"):
+            shutil.rmtree(skill.parent)
+    else:
+        skill.parent.mkdir(parents=True, exist_ok=True)
+        skill.write_text(_skill(kit), encoding="utf-8")
+    return {"hosts": changed, "skill": str(skill), "removed": remove,
+            "note": "Restart each app. Codex and Antigravity ask you to trust new hooks; Claude may ask you to "
+                    "review hook changes. Disable this kit's own repository with config --disable-repo."}

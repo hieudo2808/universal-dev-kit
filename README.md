@@ -1,33 +1,40 @@
 # Universal Dev Kit
 
-Một quy trình phát triển dùng chung cho **Claude Code và Codex** (Antigravity giữ
-adapter cũ, chưa kiểm trên host thật). Cài một lần ở cấp user, sau đó mọi repo Git
-đều tự dùng quy trình mà không cần nhắc: agent tự phân loại yêu cầu, viết spec,
-xin duyệt trong chat, triển khai, kiểm chứng, lưu bằng chứng và archive.
+Một quy trình phát triển dùng chung cho ba app desktop: **Claude app (tab Code),
+Codex app và Antigravity IDE**. Cài một lần ở cấp user, sau đó mọi repo Git đều tự
+dùng quy trình mà không cần nhắc: agent tự phân loại yêu cầu, viết spec, xin duyệt
+trong chat, triển khai, kiểm chứng, lưu bằng chứng và archive.
 
 ## Cài đặt
 
-Cần Python 3.10+, Git, Node 20+ (cho `search`).
+Cần Python 3.10+ và Git. Node 20+ cho launcher của plugin và cho `search`.
 
-**Claude Code (plugin):**
-
-~~~text
-/plugin marketplace add hieudo2808/universal-dev-kit
-/plugin install universal-dev-kit@universal-dev-kit
-~~~
-
-Hoặc dùng bản clone cục bộ khi phát triển: `claude --plugin-dir D:\path\to\universal-dev-kit`.
-
-**Codex (cấp user):**
+Clone repo về một chỗ cố định (hook trỏ vào bản clone này), rồi chạy:
 
 ~~~powershell
-python devkit.py install-user --hosts codex
+python devkit.py install-user
 ~~~
 
-Lệnh này ghi `~/.codex/hooks.json`, bật `[features] hooks = true` trong
-`~/.codex/config.toml`, thêm khối chỉ dẫn vào `~/.codex/AGENTS.md` và skill vào
-`~/.codex/skills/`. Gỡ bằng `--remove`. Máy không dùng plugin Claude có thể chạy
-`install-user --hosts claude` (đừng bật cả hai).
+Mặc định cài cho cả ba app; chọn riêng bằng `--hosts claude,codex,antigravity`.
+Gỡ bằng `install-user --remove`. Mọi mục được đánh dấu và gỡ sạch, các mục của
+bạn giữ nguyên.
+
+| App | Hook | Chỉ dẫn |
+|---|---|---|
+| Claude app (Code) | `~/.claude/settings.json` | `~/.claude/rules/universal-dev-kit.md` |
+| Codex app | `~/.codex/hooks.json`, `[features] hooks = true` trong `~/.codex/config.toml` | khối trong `~/.codex/AGENTS.md` và `~/.agents/AGENTS.md` |
+| Antigravity IDE | plugin `~/.gemini/config/plugins/universal-dev-kit/` | khối trong `~/.gemini/GEMINI.md` |
+
+Skill dùng chung nằm ở `~/.agents/skills/universal-dev-kit`. Sau khi cài, khởi
+động lại từng app và trust hook khi app hỏi (Codex và Antigravity hỏi riêng cho
+hook mới). Tắt UDK cho chính repo của kit nếu bạn sửa nó:
+`python devkit.py config --disable-repo .`
+
+**Cách khác cho Claude và Codex: plugin.** Repo có sẵn `.claude-plugin/` (Claude)
+và `.codex-plugin/` cùng `.agents/plugins/marketplace.json` (Codex). Hai plugin
+dùng chung launcher `hooks/udk-hook.js` qua `node -e`, nên chạy được dưới cmd,
+PowerShell và shell POSIX. Thêm marketplace từ repo GitHub trong app rồi cài
+`universal-dev-kit`. Đừng bật cả plugin lẫn `install-user` cho cùng một app.
 
 **Cấu hình một lần:**
 
@@ -81,6 +88,8 @@ adapter cấp project, giữ nguyên spec, trạng thái và `checks.json`.
   luôn bị chặn và ghi vào `.git/universal-dev-kit/audit.jsonl`. Có ghi nhận như vậy
   trong task thì `complete` đòi bạn xác nhận trong chat.
 - State bị sửa tay sẽ mất chữ ký và quay về pha chờ duyệt.
+- Lời duyệt chỉ được tính khi tin nhắn ngắn (≤200 ký tự) và không có dấu hiệu
+  được chèn bởi session khác, tác vụ tự động hay hệ thống. Đây là heuristic.
 - Đây là **chặn lối thông thường cộng phát hiện**, không phải sandbox: một tiến
   trình chạy code tuỳ ý với quyền của bạn vẫn có thể đọc khoá và giả mạo. Muốn
   chặn tuyệt đối cần sandbox hoặc quyền của host.

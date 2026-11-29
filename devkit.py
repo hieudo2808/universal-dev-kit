@@ -86,7 +86,8 @@ def _parser() -> argparse.ArgumentParser:
     migrate = commands.add_parser("migrate", help="Move a per-project install to the user-level install.")
     migrate.add_argument("project", type=Path)
     user = commands.add_parser("install-user", help="Install user-level hooks and instructions for a host.")
-    user.add_argument("--hosts", default="codex", help="Comma-separated: codex, claude.")
+    user.add_argument("--hosts", default="claude,codex,antigravity",
+                      help="Comma-separated: claude, codex, antigravity (default: all three).")
     user.add_argument("--remove", action="store_true", help="Remove the user-level entries instead.")
     settings = commands.add_parser("config", help="Show or change the user-level settings.")
     settings.add_argument("--owner", action="append", default=[], help="GitHub owner whose repositories you own.")
@@ -337,7 +338,8 @@ def _hook(args: argparse.Namespace) -> None:
         reply = hooks.handle(args.host, args.event, hooks.repository(Path(where)), payload)
     except Exception as error:  # A hook must answer; an edit check that crashed denies the edit.
         print(f"Universal Dev Kit hook error: {error!r}", file=sys.stderr)
-        reply = hooks._deny(args.host, f"Universal Dev Kit could not check this action: {error}")             if args.event == "pre-tool-use" else {}
+        reason = f"Universal Dev Kit could not check this action: {error}"
+        reply = hooks._deny(args.host, reason) if args.event == "pre-tool-use" else {}
     _json(reply)
 
 

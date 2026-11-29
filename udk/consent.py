@@ -86,9 +86,24 @@ def _plain(text: str) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
+MAX_REPLY = 200
+# Text that another session, a scheduled task, or the app itself inserts into the prompt stream.
+RELAYED = re.compile(
+    r"<\s*/?\s*[A-Za-z][\w:-]*(?:\s[^>]*)?>|\[(?:system|automated|tool|task)[^\]]*\]|"
+    r"\b(?:message from|sent by|on behalf of|forwarded|relayed|side-session|task-notification|"
+    r"teammate|subagent|another session|scheduled task)\b",
+    re.IGNORECASE,
+)
+
+
+def relayed(prompt: str) -> bool:
+    """A prompt that looks inserted by an agent, another session, or automation rather than typed."""
+    return bool(RELAYED.search(prompt))
+
+
 def affirmative(prompt: object) -> bool:
-    """True when the user's own message grants the pending request."""
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 2000:
+    """True when the user's own short, typed message grants the pending request."""
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_REPLY or relayed(prompt):
         return False
     text = _plain(prompt)
     found = False

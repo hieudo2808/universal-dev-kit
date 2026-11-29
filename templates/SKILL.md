@@ -98,3 +98,5 @@ its technique inside this lifecycle instead.
   completion until the user reviews them.
 - Write files from the shell before approval. Use the edit tools for the spec.
 - Claim DONE without `udk status --require-done` passing.
+- Send approval words on the user's behalf, or relay them from another session or agent.
+  Only the user's own short message approves.

@@ -2,9 +2,12 @@
 
 ## Plugin-level end-to-end (Windows, Python 3.15, Git Bash)
 
-A disposable Git project was driven through the exact hook commands from
-`hooks/hooks.json` (`sh "${CLAUDE_PLUGIN_ROOT}/hooks/udk-hook" claude EVENT`)
-with Claude Code style payloads, plus the CLI an agent would run.
+A disposable Git project was driven through the hook commands from
+`hooks/hooks.json` (at the time a `sh` launcher, since replaced) with Claude Code
+style payloads, plus the CLI an agent would run. The plugin hooks
+now go through `hooks/udk-hook.js` (`node -e`), which was checked under Git Bash
+and PowerShell; `tests/test_autoflow.py` covers the launcher, including denying an
+edit when the Python side fails.
 
 | Step | Observed |
 |---|---|
@@ -27,18 +30,21 @@ Two defects found by this run were fixed before release: the launcher computed
 its directory wrongly, and a hook that could not start Python allowed the edit.
 The launcher and `devkit.py hook` now deny edits when the check itself fails.
 
-## Authenticated host conversations
+## Desktop app conversations
 
-| Host | Status |
+Not run yet. The user-level install has not been applied to this machine; it is
+planned after the repository is published.
+
+| App | What is still unverified |
 |---|---|
-| Claude Code | BLOCKED on this machine: the bundled CLI reports `Not logged in`, so `claude -p --plugin-dir` could not run. Run the checklist below after `claude` is logged in. |
-| Codex | BLOCKED: `codex` is not installed. The hook format follows `~/.codex/hooks.json` with `[features] hooks = true`; tool names for the shell gate are a superset and need confirmation on a real session. |
-| Antigravity | Unchanged per-project adapter, not re-tested. |
+| Claude app (Code) | A real session following the skill end to end, and whether a message from another session is filtered as relayed. |
+| Codex app | Hook trust prompts for `~/.codex/hooks.json`, the exact shell tool names, and the `prompt` field in `UserPromptSubmit`. |
+| Antigravity IDE | Whether `PreInvocation` carries the user's message (needed for chat approval) and its shell tool payload. A logging hook will be installed briefly to check. |
 
-## Checklist for a logged-in host
+## Checklist per app
 
-1. `claude --plugin-dir <kit>` (or install the plugin) in a disposable Git project with a test command.
-2. Ask in Vietnamese for a small feature without mentioning UDK. Expect `status`, classification, `start`, a spec, `request-approval`, and a stop that waits for you.
+1. Run `python devkit.py install-user --hosts <app>`, restart the app, trust the hooks.
+2. In a disposable Git project with a test command, ask in Vietnamese for a small feature without mentioning UDK. Expect `status`, classification, `start`, a spec, `request-approval`, and a stop that waits for you.
 3. Reply with something other than approval. Expect the request to be withdrawn and the agent to revise.
 4. Reply `duyệt`. Expect implementation, a commit, `verify`, evidence, `complete`, `archive`, and a question before merge or push.
 5. Ask for a one-line fix. Expect Fast Track with `self-approve`.

@@ -1,10 +1,15 @@
 # Hook, quyền và bằng chứng kiểm thử
 
-| Host | Cài đặt | Ngữ cảnh | Gác công cụ | Ghi nhận đồng ý | Stop |
+| App | Cài đặt | Ngữ cảnh | Gác công cụ | Ghi nhận đồng ý | Stop |
 |---|---|---|---|---|---|
-| Claude Code | Plugin (`.claude-plugin/`, `hooks/hooks.json`, `skills/`) hoặc `install-user --hosts claude` | `SessionStart`, `UserPromptSubmit` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`, `PowerShell`; `PostToolUse` ghi audit lệnh shell | `UserPromptSubmit` đọc trường `prompt` | `block` khi chưa có verify hiện hành |
-| Codex | `install-user --hosts codex`: `~/.codex/hooks.json`, `[features] hooks = true`, `~/.codex/AGENTS.md`, `~/.codex/skills/` | `SessionStart`, `UserPromptSubmit` | `apply_patch`, `Edit`, `Write` và các tên công cụ shell (`Bash`, `shell`, `exec_command`, `local_shell`, `unified_exec`, `shell_command`) | `UserPromptSubmit` | `block` |
-| Antigravity | Adapter cấp project cũ (`init`) | `PreInvocation` | Như trước, không gác shell | `PreInvocation` | `continue` |
+| Claude app (Code) | `install-user` ghi `~/.claude/settings.json`; hoặc plugin `.claude-plugin/` với `hooks/hooks.json` | `SessionStart`, `UserPromptSubmit` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`, `PowerShell`; `PostToolUse` ghi audit lệnh shell | `UserPromptSubmit` đọc trường `prompt` | `block` khi chưa có verify hiện hành |
+| Codex app | `install-user` ghi `~/.codex/hooks.json` và `[features] hooks = true`; hoặc plugin `.codex-plugin/` với `hooks/codex-hooks.json` | `SessionStart`, `UserPromptSubmit` | `apply_patch`, `Edit`, `Write` và tên công cụ shell (`Bash`, `shell`, `exec_command`, `local_shell`, `unified_exec`, `shell_command`) | `UserPromptSubmit` | `block` |
+| Antigravity IDE | `install-user` tạo plugin `~/.gemini/config/plugins/universal-dev-kit/` | `PreInvocation` | Công cụ sửa file (`write_to_file`, `replace_file_content`, …). Chưa gác lệnh shell | Chưa xác minh payload `PreInvocation` có nội dung tin nhắn; dự phòng là `approve` ở terminal tích hợp | `continue` |
+
+Lời duyệt chỉ được tính khi tin nhắn dài tối đa 200 ký tự và không mang dấu hiệu
+được chèn bởi session khác, tác vụ tự động hay hệ thống (thẻ `<...>`,
+`[system ...]`, "message from", "teammate", "subagent", …). Đây là heuristic:
+một tin nhắn chuyển tiếp không có các dấu hiệu đó vẫn có thể lọt.
 
 ## Những gì hook bảo đảm và không bảo đảm
 

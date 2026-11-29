@@ -1,0 +1,16 @@
+{
+  "name": "universal-dev-kit",
+  "version": "2.0.0",
+  "description": "Spec-first workflow for every change in a Git repository: classify, specify, approve in chat, implement, verify, archive.",
+  "license": "MIT",
+  "keywords": ["workflow", "openspec", "verification", "approval", "hooks"],
+  "skills": "./skills/",
+  "hooks": "./hooks/codex-hooks.json",
+  "interface": {
+    "displayName": "Universal Dev Kit",
+    "shortDescription": "Spec-first workflow with approval in chat",
+    "longDescription": "Classifies each request, writes an OpenSpec change, waits for your approval in chat, implements on a task branch, verifies, records evidence, and archives.",
+    "category": "Productivity",
+    "capabilities": ["Instructions", "Lifecycle hooks"]
+  }
+}
