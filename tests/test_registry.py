@@ -139,6 +139,31 @@ enabled = true
         self.assertTrue(selected["unavailable"])
         self.assertTrue(any(item["name"] == "browser-check" for item in selected["candidates"]))
 
+    def test_selection_uses_task_requirements_before_capability_kind(self):
+        self.write(self.project, ".claude/settings.json", json.dumps({"mcpServers": {
+            "generic-runner": {"command": "git"},
+            "unity-playmode": {"command": "git", "requires": ["git"]},
+        }}))
+        self.skill(self.project, ".claude/skills/unity-gameplay/SKILL.md", "unity-gameplay",
+                   "Unity gameplay PlayMode test and scene validation")
+        selected = registry.select(KIT, self.project, "run the acceptance checks",
+                                   requirements=("Unity gameplay PlayMode",), home=self.home,
+                                   host="claude", kinds=("mcp", "skill"))
+        self.assertEqual(selected["selected"][0]["name"], "unity-gameplay")
+        self.assertIn("state", selected["selected"][0])
+        self.assertFalse(selected["selected"][0]["runtime_verified"])
+
+    def test_selection_reports_capability_states(self):
+        self.write(self.project, ".mcp.json", json.dumps({"mcpServers": {
+            "local-tool": {"command": "git"},
+            "missing-tool": {"command": "missing-udk-tool"},
+        }}))
+        selected = registry.select(KIT, self.project, "local tool", home=self.home,
+                                   host="claude", kinds=("mcp",))
+        states = {item["name"]: item["state"] for item in selected["candidates"]}
+        self.assertEqual(states["local-tool"], "host-available")
+        self.assertEqual(states["missing-tool"], "configured")
+
     def test_discovery_reports_conflicts_dependencies_and_availability_evidence(self):
         self.write(self.project, ".mcp.json", json.dumps({"mcpServers": {
             "same-tool": {"command": "missing-same-tool", "requires": ["missing-same-dependency"]},

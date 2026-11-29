@@ -167,8 +167,8 @@ try:
     script = root / "devkit.py"
     if not root.is_absolute() or not script.is_file() or script.resolve() == Path(__file__).resolve():
         raise ValueError("kit checkout missing")
-    pinned = manifest.get("shared_revision")
-    if pinned and manifest.get("shared_digest", True) and pinned != runtime_digest(root):
+    pinned = manifest.get("shared_digest") or manifest.get("shared_revision")
+    if pinned and pinned != runtime_digest(root):
         raise ValueError("shared checkout changed after this project was pinned")
 except (OSError, ValueError, TypeError, KeyError):
     raise SystemExit("Universal Dev Kit shared checkout is missing or changed after pinning. Run init --mode shared from the current kit checkout.")
@@ -300,16 +300,18 @@ def _runtime_digest(root: Path) -> str:
     return digest.hexdigest()
 
 
-def _shared_version(root: Path) -> tuple[Path, str, bool]:
+def _shared_version(root: Path) -> tuple[Path, str, str]:
     def git(*args):
         return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
 
     top = git("rev-parse", "--show-toplevel")
     if top.returncode or Path(top.stdout.decode("utf-8").strip()).resolve() != root:
-        return root, _runtime_digest(root), True
+        digest = _runtime_digest(root)
+        return root, digest, digest
     head = git("rev-parse", "--verify", "HEAD")
     if head.returncode:
-        return root, _runtime_digest(root), True
+        digest = _runtime_digest(root)
+        return root, digest, digest
     revision = head.stdout.decode("ascii").strip()
     common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
     if common.returncode:
@@ -333,7 +335,7 @@ def _shared_version(root: Path) -> tuple[Path, str, bool]:
             except OSError:
                 if not destination.is_dir():
                     raise
-    return destination, revision, False
+    return destination, revision, _runtime_digest(destination)
 
 
 def _copies(kit_root: Path, hosts: tuple[str, ...], mode: str) -> dict[str, bytes]:
@@ -632,7 +634,7 @@ def _manifest_tracked(target: Path) -> bool:
 def _update(
     target: Path, copies: dict[str, bytes], hosts: tuple[str, ...], hooks: bool,
     *, mode: str = "standalone", shared_root: Path | None = None,
-    shared_revision: str | None = None, shared_digest: bool = True,
+    shared_revision: str | None = None, shared_digest: str | None = None,
 ) -> dict:
     target = target.resolve()
     if not target.is_dir():
@@ -649,7 +651,8 @@ def _update(
         manifest["shared_root"] = str(shared_root)
     if shared_revision is not None:
         manifest[SHARED_REVISION] = shared_revision
-        manifest["shared_digest"] = shared_digest
+        if shared_digest is not None:
+            manifest["shared_digest"] = shared_digest
     kept = []
 
     for relative in sorted(copies.keys() | prior["files"].keys()):
@@ -732,7 +735,7 @@ def install(target: Path, kit_root: Path, hosts: tuple[str, ...], hooks: bool, m
     if mode == "shared":
         shared_root, shared_revision, shared_digest = _shared_version(kit_root)
     else:
-        shared_root, shared_revision, shared_digest = None, None, True
+        shared_root, shared_revision, shared_digest = None, None, None
     copies = _copies(shared_root or kit_root, hosts, mode)
     if shared_root is not None and _manifest_tracked(target):
         copies[SHARED_POINTER] = str(shared_root).encode("utf-8")

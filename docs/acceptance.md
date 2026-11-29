@@ -41,10 +41,20 @@
 
 | Test level | Evidence |
 |---|---|
-| Unit and CLI integration | The Windows suite passed 73/73, including simulated host cases. The preflight replay passed 34/34 and the source integrity check passed 9/9. Reproduce the suite with `python -B -m unittest discover -s tests -v` and the integrity check with `python -B devkit.py source-check`. |
+| Unit and CLI integration | The latest local Windows 3.15 suite passed 73/73 before release-hardening changes. The preflight replay passed 34/34 and source integrity passed 9/9. Reproduce with `python -B -m unittest discover -s tests -v` and `python -B devkit.py source-check`. CI runs 46228936426 and 46252164936 still fail in Windows 3.10 and macOS 3.12 unittest jobs. |
 | Simulated host | `tests/test_hooks.py` provides payload fixtures. `tests/test_native_flow.py` runs generated commands with simulated payloads. |
 | Native discovery | Earlier Codex app-server `hooks/list` and `skills/list` found the native registrations. |
 | Authenticated conversation | Checklist above remains BLOCKED. |
+
+## Release-hardening CI status
+
+Runs 46228936426 and 46252164936 both show Ubuntu 3.11 passing and Windows
+3.10 plus macOS 3.12 failing in the unittest step. Public metadata exposes
+only exit-code annotations. Job-log download returns HTTP 403 without
+repository Actions-log permission, and this checkout has no gh CLI. Exact
+failing test cases are therefore BLOCKED, not silently ignored. A later
+authenticated CI run must retain full unittest output before a cross-platform
+fix can be claimed.
 
 ## Domain fixture results on Windows
 

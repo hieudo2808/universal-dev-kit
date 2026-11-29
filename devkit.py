@@ -123,6 +123,8 @@ def _parser() -> argparse.ArgumentParser:
             capability.add_argument("query")
             capability.add_argument("--stage", choices=routes.ROUTES)
             capability.add_argument("--limit", type=int, default=5)
+            capability.add_argument("--requirement", action="append", default=[],
+                                    help="Task requirement or affected capability. Repeat as needed.")
         elif name == "select":
             capability.add_argument("query")
             capability.add_argument("--host", choices=hooks.HOSTS)
@@ -202,7 +204,7 @@ def _capability_command(args: argparse.Namespace) -> dict:
     if args.command == "select":
         return registry.select(KIT, target, args.query, host=args.host, profile=args.profile,
                                kinds=tuple(args.kinds or ("mcp", "plugin", "cli", "skill")),
-                               limit=args.limit, skill_roots=roots)
+                               limit=args.limit, skill_roots=roots, requirements=args.requirement)
     return registry.search(KIT, target, args.query, stage=args.stage, profile=args.profile,
                            limit=args.limit, skill_roots=roots, candidates=routes.candidates(args.stage))
 

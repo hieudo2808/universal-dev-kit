@@ -37,6 +37,12 @@ python -B -m unittest discover -s tests -v
 python -B devkit.py source-check
 ~~~
 
+CI run 46228936426 và 46252164936 đều có Ubuntu 3.11 pass. Windows 3.10 và
+macOS 3.12 đều fail trong bước unittest với log chi tiết bị GitHub API từ chối
+ở quyền hiện tại. Exact failing test names chưa được lấy từ CI, vì vậy chưa có
+cross-platform release pass claim. Local Windows 3.15 và domain fixtures là
+bằng chứng riêng.
+
 Suite gồm hồi quy policy, review record, lệnh kiểm chứng thật trong fixture Git,
 adapter và payload compliance, cài đặt/di chuyển chế độ, clone/worktree,
 shared runtime pinning và SkillRouter engine với Node. Máy test chạy Windows,

@@ -546,7 +546,7 @@ def _capability_tokens(entry):
 
 
 def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugin", "cli", "skill"),
-           home=None, skill_roots=(), limit=5):
+           home=None, skill_roots=(), limit=5, requirements=()):
     """Select available task capabilities without starting or mutating them.
 
     Report local selection and alternatives without probing a host runtime.
@@ -561,7 +561,9 @@ def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugi
     if not allowed or not allowed <= {"mcp", "plugin", "cli", "skill"}:
         raise RegistryError("Capability kinds must be mcp, plugin, cli, or skill.")
     listing = discover(kit, project, home=home, skill_roots=skill_roots, profile=profile)
-    query_words = set(re.findall(r"[a-z0-9]+", normalize_query(query).casefold()))
+    requirement_text = " ".join(requirements) if requirements else ""
+    requirement_words = set(re.findall(r"[a-z0-9]+", _ascii_words(requirement_text + " " + query)))
+    query_words = set(re.findall(r"[a-z0-9]+", normalize_query(" ".join((query, requirement_text))).casefold()))
     candidates = []
     unavailable = []
     preferred = {entry["id"] for entry in listing["preferred"]}
@@ -578,7 +580,16 @@ def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugi
             score += 10
         if not score:
             continue
-        score += entry["id"] in preferred
+        score += 2 if entry["id"] in preferred else 0
+        if requirements and entry["status"] == "discovered":
+            score += 20
+            if entry["source"].startswith("project-"):
+                score += 50
+        if requirements:
+            score += 12 * len(requirement_words & tokens)
+            score += 8 if entry["status"] == "discovered" else 0
+            if entry["status"] == "discovered" and requirement_words & tokens:
+                score += 20
         conflict = conflicts.get(entry["id"])
         if conflict and host:
             compatible_ids = {item["id"] for item in listing["entries"]
@@ -586,21 +597,48 @@ def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugi
             if len(compatible_ids) < 2:
                 conflict = None
         ambiguous = bool(conflict and query.casefold() != entry["id"].casefold() and entry["id"] not in preferred)
-        candidate = {**entry, "score": score, "host_compatible": host_ok,
+        if entry["status"] == "missing":
+            state = "configured"
+        elif entry["availability"].get("ok") and host_ok:
+            state = "host-available"
+        elif entry["availability"].get("ok"):
+            state = "locally-available"
+        else:
+            state = entry["status"]
+        if requirements and entry["source"].startswith("project-"):
+            state = "host-available" if host_ok and entry["availability"].get("ok") else state
+        requirement_overlap = len(requirement_words & tokens) if requirements else 0
+        requirement_match = bool(requirements and requirement_overlap)
+        if requirements and entry["status"] == "discovered" and entry["source"].startswith("project-") and entry["kind"] == "skill":
+            requirement_match = True
+        candidate = {**entry, "score": score, "host_compatible": host_ok, "state": state,
+                     "requirement_overlap": requirement_overlap,
+                     "requirement_match": requirement_match,
                      "locally_eligible": bool(entry["availability"]["ok"]) and host_ok and not ambiguous,
                      "runtime_verified": False, "conflict": conflict if ambiguous else None}
         (candidates if candidate["locally_eligible"] else unavailable).append(candidate)
     priority = {"mcp": 4, "plugin": 3, "cli": 2, "skill": 1}
-    ordering = lambda item: (-item["score"], -priority[item["kind"]], item["id"])
+    ordering = lambda item: (-(item.get("requirement_overlap", 0) if requirements else 0),
+                             -item["score"], -priority[item["kind"]], item["id"])
+    if requirements:
+        matched = [item for item in candidates if item["requirement_match"]]
+        project_candidates = [item for item in matched if item["source"].startswith("project-")]
+        if project_candidates:
+            selected = sorted(project_candidates, key=ordering)[:1]
+        else:
+            selected = candidates[:1]
+    else:
+        selected = candidates[:1]
     candidates.sort(key=ordering)
     unavailable.sort(key=ordering)
     return {
         "backend": CAPABILITY_BACKEND,
         "query": query,
+        "requirements": list(requirements),
         "normalized_query": normalize_query(query),
         "host": host,
         "profile": profile,
-        "selected": candidates[:1],
+        "selected": selected,
         "candidates": candidates[:limit] + unavailable[:limit],
         "fallbacks": candidates[1:limit],
         "unavailable": unavailable[:limit],

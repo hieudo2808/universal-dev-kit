@@ -191,20 +191,30 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(manifest["shared_revision"], original)
         wrapper = self.root / ".universal-dev-kit/devkit.py"
         (self.kit / "devkit.py").write_text("print('new central runtime')", encoding="utf-8")
-        blocked = subprocess.run(
-            [sys.executable, str(wrapper)], cwd=self.root, text=True,
-            capture_output=True, check=False,
-        )
-        self.assertEqual((blocked.returncode, blocked.stdout.strip()), (0, "devkit"))
         self.git("add", "devkit.py", cwd=self.kit)
         self.git("-c", "user.email=test@example.test", "-c", "user.name=Test",
                  "commit", "-qm", "next release", cwd=self.kit)
-        self.assertEqual(subprocess.check_output([sys.executable, str(wrapper)], text=True).strip(), "devkit")
+        self.assertEqual(subprocess.check_output([sys.executable, str(wrapper)], cwd=self.root, text=True).strip(), "devkit")
         install(self.root, self.kit, ("codex",), False, mode="shared")
-        self.assertEqual(
-            subprocess.check_output([sys.executable, str(wrapper)], cwd=self.root, text=True).strip(),
-            "new central runtime",
+        self.assertEqual(subprocess.check_output([sys.executable, str(wrapper)], cwd=self.root, text=True).strip(),
+                         "new central runtime")
+
+    def test_exported_shared_runtime_rejects_local_drift(self):
+        self.git("init", "-q", cwd=self.kit)
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test",
+                 "add", ".", cwd=self.kit)
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test",
+                 "commit", "--allow-empty", "-qm", "kit", cwd=self.kit)
+        install(self.root, self.kit, ("codex",), False, mode="shared")
+        manifest = json.loads((self.root / MANIFEST).read_text(encoding="utf-8"))
+        exported = Path(manifest["shared_root"])
+        (exported / "udk" / "workflow.py").write_text("# drift\n", encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, str(self.root / ".universal-dev-kit/devkit.py"), "status", "--json"],
+            cwd=self.root, text=True, capture_output=True, check=False,
         )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changed after pinning", result.stderr)
 
     def test_existing_tracked_manifest_does_not_leak_shared_path_or_change_staging(self):
         self.git("init", "-q")
