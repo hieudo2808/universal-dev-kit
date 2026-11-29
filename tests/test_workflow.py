@@ -1,11 +1,12 @@
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import tempfile
 import unittest
 
-from udk import workflow
+from udk import spec, workflow
 
 
 class WorkflowTests(unittest.TestCase):
@@ -33,10 +34,18 @@ class WorkflowTests(unittest.TestCase):
 
     def open_task(self, spec_name=".universal-dev-kit/specs/task.md"):
         spec = self.root / spec_name
-        workflow.start(self.root, "task", spec_name)
+        self.start_existing_legacy(self.root, spec_name)
         spec.parent.mkdir(parents=True, exist_ok=True)
         spec.write_text("# Specification\n\nDeliver the agreed change.\n", encoding="utf-8")
         return spec
+
+    def start_existing_legacy(self, root, spec_name):
+        workflow.start(root, "task", spec_name)
+        path = workflow._state_path(root)
+        state = json.loads(path.read_bytes())
+        state.pop("components")
+        state.pop("fast_track")
+        workflow._write_state(path, state)
 
     def open_change(self, *, check="check-1", manual=(), review=False, **settings):
         relative = "openspec/changes/task"
@@ -122,7 +131,7 @@ class WorkflowTests(unittest.TestCase):
             workflow.verify(self.root)
         tasks = self.finish_plan(spec)
         self.assertEqual(workflow.status(self.root)["phase"], "approved")
-        workflow.verify(self.root)
+        verified = workflow.verify(self.root)
         tasks.write_text("- [x] 1.1 Implement a different requirement\n", encoding="utf-8")
         self.assertEqual(workflow.status(self.root)["phase"], "clarify")
         with self.assertRaisesRegex(workflow.WorkflowError, "Approve the current"):
@@ -135,7 +144,7 @@ class WorkflowTests(unittest.TestCase):
         workflow.approve(self.root, "task")
         new_source = self.root / "new.py"
         new_source.write_text("old", encoding="utf-8")
-        workflow.verify(self.root)
+        verified = workflow.verify(self.root)
         new_source.write_text("new", encoding="utf-8")
         self.assertFalse(workflow.status(self.root)["verification"]["current"])
         workflow.verify(self.root)
@@ -316,29 +325,127 @@ class WorkflowTests(unittest.TestCase):
         result = workflow.verify(self.root)
         self.assertEqual(set(result["verification"]["checks"]), {"build", "test", "smoke"})
 
+    def test_profile_components_require_checks_for_affected_work(self):
+        spec = self.open_change(profile="unity", components=("gameplay",), check="edit-mode")
+        config = self.root / workflow.CHECKS
+        config.write_text(json.dumps({"commands": [
+            {"id": "compile", "argv": [sys.executable, "-c", "print('compile')"]},
+            {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
+        ]}), encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, "play-mode"):
+            workflow.approve(self.root, "task")
+        config.write_text(json.dumps({"commands": [
+            {"id": "compile", "argv": [sys.executable, "-c", "print('compile')"]},
+            {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
+            {"id": "play-mode", "argv": [sys.executable, "-c", "print('play')"]},
+        ]}), encoding="utf-8")
+        self.assertTrue(workflow.validate(self.root)["valid"])
+
+        workflow.cancel(self.root, "task")
+        shutil.rmtree(self.root / "openspec" / "changes" / "task")
+        spec = self.open_change(profile="unity", components=("production-build",), check="edit-mode")
+        config.write_text(json.dumps({"commands": [
+            {"id": "compile", "argv": [sys.executable, "-c", "print('compile')"]},
+            {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
+        ]}), encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, "build"):
+            workflow.approve(self.root, "task")
+
+    def test_ai_tool_component_requires_integration_check(self):
+        spec = self.open_change(profile="ai", components=("tool",))
+        config = self.root / workflow.CHECKS
+        config.write_text(json.dumps({"commands": [
+            {"id": "eval", "argv": [sys.executable, "-c", "print('eval')"]},
+        ]}), encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, "integration"):
+            workflow.approve(self.root, "task")
+
+    def test_new_standard_file_spec_requires_traceability_with_default_arguments(self):
+        spec = self.root / "legacy.md"
+        workflow.start(self.root, "standard", "legacy.md")
+        spec.write_text("# Specification\n\nThe app SHALL open.\n", encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, "OpenSpec directory"):
+            workflow.approve(self.root, "standard")
+
+    def test_fast_track_is_low_risk_but_still_requires_verification(self):
+        relative = "fast-track/task"
+        with self.assertRaisesRegex(workflow.WorkflowError, "low risk"):
+            workflow.start(self.root, "task", relative, risk="normal", fast_track=True)
+        workflow.start(self.root, "task", relative, risk="low", fast_track=True)
+        self.assertTrue(workflow.status(self.root)["fast_track"])
+        spec.scaffold_fast_track(self.root, "task", relative)
+        (self.root / workflow.CHECKS).write_text(json.dumps({
+            "commands": [{"id": "check-1", "argv": [sys.executable, "-c", "print('fast')"]}],
+        }), encoding="utf-8")
+        self.assertFalse(workflow.validate(self.root)["valid"])
+        draft = self.root / relative / "change.md"
+        draft.write_text("## Scope\nUpdate the app text.\n\n### Requirement: Small change\n"
+                         "The app SHALL display updated text.\n\n#### Scenario: Open app\n"
+                         "- **WHEN** the app starts\n- **THEN** it displays updated text\n"
+                         "\n## Plan\n- [ ] 1.1 Update app text\n", encoding="utf-8")
+        workflow.approve(self.root, "task")
+        self.app.write_text("fixed", encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, "unchecked tasks"):
+            workflow.verify(self.root)
+        draft.write_text(draft.read_text(encoding="utf-8").replace("[ ]", "[x]"), encoding="utf-8")
+        workflow.verify(self.root)
+        with self.assertRaisesRegex(workflow.WorkflowError, "implementation evidence"):
+            workflow.complete(self.root)
+        workflow.record_evidence(self.root, "R1", implementation=("app.txt",), checks=("check-1",))
+        self.assertEqual(workflow.complete(self.root)["phase"], "done")
+
     def test_high_risk_requires_bound_reviews_and_human_acceptance(self):
         spec = self.open_change(risk="high", review=True)
         workflow.approve(self.root, "task")
         self.finish_plan(spec)
         self.app.write_text("changed", encoding="utf-8")
-        workflow.verify(self.root)
+        verified = workflow.verify(self.root)
         workflow.record_evidence(self.root, "R1", implementation=("app.txt",), checks=("check-1",))
         evidence_dir = workflow._state_path(self.root).parent / "evidence"
         evidence_dir.mkdir()
-        report = evidence_dir / "review.md"
-        report.write_text("Reviewed the startup paths and checks.", encoding="utf-8")
-        review = {"review": "@evidence/review.md", "reviewer": "reviewer-session-1", "review_source": "session"}
+        report = evidence_dir / "review.json"
+        report.write_text(json.dumps({
+            "verdict": "PASS", "findings": [{"id": "F1", "summary": "Changed after token",
+                                              "severity": "info", "status": "resolved"}],
+            "reviewer_identity": "reviewer-session-1",
+            "reviewer_provenance": {"source": "session", "status": "declared"},
+            "source_revision": verified["verification"]["snapshot"],
+            "spec_digest": verified["verification"]["spec"],
+        }), encoding="utf-8")
+        review = {"review": "@evidence/review.json", "reviewer": "reviewer-session-1", "review_source": "session"}
         workflow.record_evidence(self.root, "@task", **review)
         workflow.record_evidence(self.root, "R1", **review)
-        with self.assertRaisesRegex(workflow.WorkflowError, "human review confirmation"):
+        with self.assertRaisesRegex(workflow.WorkflowError, "verified reviewer provenance"):
             workflow.pending_completion(self.root, ("high-risk acceptance",))
+        report.write_text(json.dumps({
+            "verdict": "PASS", "findings": [],
+            "reviewer_identity": "Project owner",
+            "reviewer_provenance": {"source": "human", "status": "declared"},
+            "source_revision": verified["verification"]["snapshot"],
+            "spec_digest": verified["verification"]["spec"],
+        }), encoding="utf-8")
         review.update(reviewer="Project owner", review_source="human")
         token = workflow.pending_evidence(self.root, "R1", **review)
-        report.write_text("Updated report.", encoding="utf-8")
+        report.write_text(json.dumps({
+            "verdict": "PASS", "findings": [{"id": "F1", "summary": "Changed after token",
+                                              "severity": "info", "status": "resolved"}],
+            "reviewer_identity": "Project owner",
+            "reviewer_provenance": {"source": "human", "status": "declared"},
+            "source_revision": verified["verification"]["snapshot"],
+            "spec_digest": verified["verification"]["spec"],
+        }), encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "changed during confirmation"):
             workflow.record_evidence(self.root, "R1", expected=token, **review)
-        workflow.record_evidence(self.root, "@task", **review)
-        workflow.record_evidence(self.root, "R1", **review)
+        report.write_text(json.dumps({
+            "verdict": "PASS", "findings": [],
+            "reviewer_identity": "Project owner",
+            "reviewer_provenance": {"source": "human", "status": "declared"},
+            "source_revision": verified["verification"]["snapshot"],
+            "spec_digest": verified["verification"]["spec"],
+        }), encoding="utf-8")
+        for requirement in ("@task", "R1"):
+            pending = workflow.pending_evidence(self.root, requirement, **review)
+            workflow.record_evidence(self.root, requirement, expected=pending, human_confirmed=True, **review)
         with self.assertRaisesRegex(workflow.WorkflowError, "Manual checks still awaiting"):
             workflow.complete(self.root)
         self.assertEqual(workflow.complete(self.root, ("high-risk acceptance",))["phase"], "done")
@@ -447,7 +554,7 @@ class WorkflowTests(unittest.TestCase):
         try:
             os.chdir(self.root)
             root = Path(".")
-            workflow.start(root, "task", "spec.md")
+            self.start_existing_legacy(root, "spec.md")
             Path("spec.md").write_text("The app should open.", encoding="utf-8")
             workflow.approve(root, "task")
             self.assertEqual(workflow.verify(root)["phase"], "verified")

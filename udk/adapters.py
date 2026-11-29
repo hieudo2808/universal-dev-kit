@@ -9,7 +9,8 @@ import re
 import shutil
 import subprocess
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from zipfile import ZipFile
 
 from . import catalog
 
@@ -22,6 +23,7 @@ DIRECTORY = ".universal-dev-kit"
 MANIFEST = f"{DIRECTORY}/install.json"
 CHECKS = f"{DIRECTORY}/checks.json"
 SHARED_POINTER = f"{DIRECTORY}/cache/shared-root"
+SHARED_REVISION = "shared_revision"
 SKILL = ".agents/skills/universal-dev-kit/SKILL.md"
 CLAUDE_SKILL = ".claude/skills/universal-dev-kit/SKILL.md"
 IGNORE = ".gitignore"
@@ -130,6 +132,7 @@ if reply is not None:
 """
 
 SHARED_RUNNER = b"""#!/usr/bin/env python3
+import hashlib
 import json
 import os
 import runpy
@@ -137,6 +140,24 @@ import sys
 from pathlib import Path
 
 folder = Path(__file__).resolve().parent
+
+def runtime_digest(root):
+    names = ["devkit.py", "sources.lock.json", "templates/SKILL.md", "templates/CLAUDE-SKILL.md"]
+    names.extend(
+        path.relative_to(root).as_posix()
+        for path in sorted((root / "udk").glob("*"))
+        if path.is_file() and path.suffix in {".py", ".mjs"}
+    )
+    digest = hashlib.sha256()
+    for name in names:
+        path = root / name
+        if not path.is_file():
+            raise ValueError("shared runtime is incomplete")
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
 try:
     manifest = json.loads((folder / "install.json").read_text(encoding="utf-8-sig"))
     location = manifest.get("shared_root")
@@ -146,8 +167,11 @@ try:
     script = root / "devkit.py"
     if not root.is_absolute() or not script.is_file() or script.resolve() == Path(__file__).resolve():
         raise ValueError("kit checkout missing")
+    pinned = manifest.get("shared_revision")
+    if pinned and manifest.get("shared_digest", True) and pinned != runtime_digest(root):
+        raise ValueError("shared checkout changed after this project was pinned")
 except (OSError, ValueError, TypeError, KeyError):
-    raise SystemExit("Universal Dev Kit shared checkout is missing. Run init --mode shared from the current kit checkout.")
+    raise SystemExit("Universal Dev Kit shared checkout is missing or changed after pinning. Run init --mode shared from the current kit checkout.")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(root))
 args = sys.argv[1:]
@@ -256,6 +280,60 @@ def _owned_hash(relative: str, data: bytes) -> str:
     if relative.endswith(".md"):
         data = data.replace(b"\r\n", b"\n")
     return _sha(data)
+
+
+def _runtime_digest(root: Path) -> str:
+    names = ["devkit.py", "sources.lock.json", "templates/SKILL.md", "templates/CLAUDE-SKILL.md"]
+    names.extend(
+        path.relative_to(root).as_posix()
+        for path in sorted((root / "udk").glob("*"))
+        if path.is_file() and path.suffix in {".py", ".mjs"}
+    )
+    digest = hashlib.sha256()
+    for name in names:
+        path = root / name
+        if not path.is_file():
+            raise AdapterError(f"Shared runtime is missing {name}.")
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _shared_version(root: Path) -> tuple[Path, str, bool]:
+    def git(*args):
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False)
+
+    top = git("rev-parse", "--show-toplevel")
+    if top.returncode or Path(top.stdout.decode("utf-8").strip()).resolve() != root:
+        return root, _runtime_digest(root), True
+    head = git("rev-parse", "--verify", "HEAD")
+    if head.returncode:
+        return root, _runtime_digest(root), True
+    revision = head.stdout.decode("ascii").strip()
+    common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common.returncode:
+        raise AdapterError("Could not locate the central kit Git directory.")
+    versions = Path(common.stdout.decode("utf-8").strip()) / "universal-dev-kit" / "versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    destination = versions / revision
+    if not destination.is_dir():
+        with TemporaryDirectory(prefix=".runtime-", dir=versions) as temp:
+            archive = Path(temp) / "runtime.zip"
+            draft = Path(temp) / "files"
+            result = git("archive", "--format=zip", f"--output={archive}", revision)
+            if result.returncode:
+                raise AdapterError(f"Could not export the central kit revision {revision}.")
+            with ZipFile(archive) as source:
+                source.extractall(draft)
+            if not (draft / "devkit.py").is_file():
+                raise AdapterError(f"Central kit revision {revision} has no runtime.")
+            try:
+                draft.rename(destination)
+            except OSError:
+                if not destination.is_dir():
+                    raise
+    return destination, revision, False
 
 
 def _copies(kit_root: Path, hosts: tuple[str, ...], mode: str) -> dict[str, bytes]:
@@ -554,6 +632,7 @@ def _manifest_tracked(target: Path) -> bool:
 def _update(
     target: Path, copies: dict[str, bytes], hosts: tuple[str, ...], hooks: bool,
     *, mode: str = "standalone", shared_root: Path | None = None,
+    shared_revision: str | None = None, shared_digest: bool = True,
 ) -> dict:
     target = target.resolve()
     if not target.is_dir():
@@ -568,6 +647,9 @@ def _update(
     manifest = {"schema": 1, "files": {}, "blocks": {}, "hooks": {}, "mode": mode}
     if shared_root is not None:
         manifest["shared_root"] = str(shared_root)
+    if shared_revision is not None:
+        manifest[SHARED_REVISION] = shared_revision
+        manifest["shared_digest"] = shared_digest
     kept = []
 
     for relative in sorted(copies.keys() | prior["files"].keys()):
@@ -626,27 +708,38 @@ def _update(
     edits[manifest_path] = (raw_manifest, _encode(manifest) if active else None)
     _apply(edits)
     _remove_empty_dirs(target, edits)
-    return {"hosts": list(hosts), "hooks": hooks and active, "kept": kept, **({"mode": mode} if active else {})}
+    result = {"hosts": list(hosts), "hooks": hooks and active, "kept": kept}
+    if active:
+        result["mode"] = mode
+    if shared_revision is not None:
+        result[SHARED_REVISION] = shared_revision
+    return result
 
 
-def install(target: Path, kit_root: Path, hosts: tuple[str, ...], hooks: bool, mode: str = "standalone") -> dict:
+def install(target: Path, kit_root: Path, hosts: tuple[str, ...], hooks: bool, mode: str | None = None) -> dict:
     """Create or update a project installation without touching global config."""
     if not hosts or set(hosts) - HOOK_PATHS.keys():
         raise AdapterError("Choose codex, claude, or antigravity")
-    if mode not in {"shared", "standalone"}:
-        raise AdapterError("Choose shared or standalone installation")
     kit_root = kit_root.resolve()
     target = target.resolve()
+    if mode is None:
+        previous = _manifest(_read(_path(target, MANIFEST)))
+        mode = previous.get("mode") or "shared"
+    if mode not in {"shared", "standalone"}:
+        raise AdapterError("Choose shared or standalone installation")
     if mode == "shared" and kit_root == target / DIRECTORY:
         raise AdapterError("Use a separate kit checkout to initialize shared mode")
-    copies = _copies(kit_root, hosts, mode)
-    shared_root = kit_root if mode == "shared" else None
+    if mode == "shared":
+        shared_root, shared_revision, shared_digest = _shared_version(kit_root)
+    else:
+        shared_root, shared_revision, shared_digest = None, None, True
+    copies = _copies(shared_root or kit_root, hosts, mode)
     if shared_root is not None and _manifest_tracked(target):
         copies[SHARED_POINTER] = str(shared_root).encode("utf-8")
         shared_root = None
     return _update(
         target, copies, tuple(dict.fromkeys(hosts)), hooks,
-        mode=mode, shared_root=shared_root,
+        mode=mode, shared_root=shared_root, shared_revision=shared_revision, shared_digest=shared_digest,
     )
 
 

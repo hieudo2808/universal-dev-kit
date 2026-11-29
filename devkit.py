@@ -55,8 +55,8 @@ def _parser() -> argparse.ArgumentParser:
     setup.add_argument("project", type=Path)
     setup.add_argument("--hosts", default=",".join(hooks.HOSTS), help="Comma-separated host IDs.")
     setup.add_argument("--no-hooks", action="store_true", help="Install shared instructions without native hooks.")
-    setup.add_argument("--mode", choices=("shared", "standalone"), default="standalone",
-                       help="Use a central kit checkout or copy the runtime into the project (default).")
+    setup.add_argument("--mode", choices=("shared", "standalone"),
+                       help="Keep the existing mode or default to shared for a new project.")
     teardown = commands.add_parser("uninstall", help="Remove the Dev Kit's managed project entries.")
     teardown.add_argument("project", type=Path)
 
@@ -71,6 +71,11 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--kind", choices=policy.KINDS, help="Task kind (default: feature).")
             command.add_argument("--risk", choices=policy.RISKS, help="Task risk (default: normal).")
             command.add_argument("--profile", choices=policy.PROFILES, help="Verification profile (default: default).")
+            command.add_argument("--component", action="append", default=[],
+                                 choices=policy.COMPONENTS,
+                                 help="Affected component. Repeat for multiple components.")
+            command.add_argument("--fast-track", action="store_true", default=None,
+                                 help="Use the lightweight low-risk workflow with mandatory verification.")
         elif name == "status":
             command.add_argument("--require-done", action="store_true", help="Return nonzero unless current state is DONE.")
         elif name == "evidence":
@@ -103,10 +108,11 @@ def _parser() -> argparse.ArgumentParser:
     extract.add_argument("destination", type=Path)
     route = commands.add_parser("route", help="Find bundled guides for the current workflow stage.")
     route.add_argument("stage", choices=routes.ROUTES)
-    for name in ("discover", "search", "read-skill"):
+    for name in ("discover", "search", "select", "read-skill"):
         capability = commands.add_parser(name, help={
             "discover": "List bundled and locally discovered capabilities.",
             "search": "Rank local skill candidates using the pinned SkillRouter engine.",
+            "select": "Select an available task capability with fallbacks.",
             "read-skill": "Read a skill by ID from discover or search.",
         }[name])
         capability.add_argument("--project", type=Path)
@@ -116,6 +122,13 @@ def _parser() -> argparse.ArgumentParser:
         if name == "search":
             capability.add_argument("query")
             capability.add_argument("--stage", choices=routes.ROUTES)
+            capability.add_argument("--limit", type=int, default=5)
+        elif name == "select":
+            capability.add_argument("query")
+            capability.add_argument("--host", choices=hooks.HOSTS)
+            capability.add_argument("--kind", action="append",
+                                    choices=("mcp", "plugin", "cli", "skill"),
+                                    dest="kinds")
             capability.add_argument("--limit", type=int, default=5)
         elif name == "read-skill":
             capability.add_argument("reference")
@@ -129,10 +142,18 @@ def _parser() -> argparse.ArgumentParser:
 def _workflow_command(args: argparse.Namespace) -> int:
     project = _project(args.project)
     if args.command == "start":
-        result = workflow.start(project, args.task, args.spec or f"openspec/changes/{args.task}",
-                                kind=args.kind, risk=args.risk, profile=args.profile)
+        relative_spec = args.spec or (
+            f"fast-track/{args.task}" if args.fast_track else f"openspec/changes/{args.task}"
+        )
+        result = workflow.start(project, args.task, relative_spec,
+                                kind=args.kind, risk=args.risk, profile=args.profile,
+                                components=args.component,
+                                fast_track=args.fast_track)
         if args.spec is None and result["phase"] == "clarify":
-            spec.scaffold(KIT, project, result["task"], result["spec"])
+            if args.fast_track:
+                spec.scaffold_fast_track(project, result["task"], result["spec"])
+            else:
+                spec.scaffold(KIT, project, result["task"], result["spec"])
             result = workflow.status(project)
     elif args.command == "approve":
         digest, task, path = workflow.pending_approval(project, args.task, with_context=True)
@@ -154,6 +175,7 @@ def _workflow_command(args: argparse.Namespace) -> int:
             token, task, _ = workflow.pending_evidence(project, args.requirement, with_context=True, **fields)
             _confirm(f"review evidence {args.review} ({token[:12]})", task)
             fields["expected"] = token
+            fields["human_confirmed"] = True
         result = workflow.record_evidence(project, args.requirement, **fields)
     elif args.command == "complete":
         attestations = tuple(args.accept)
@@ -177,6 +199,10 @@ def _capability_command(args: argparse.Namespace) -> dict:
         return registry.discover(KIT, target, skill_roots=roots, profile=args.profile)
     if args.command == "read-skill":
         return registry.read_skill(KIT, target, args.reference, skill_roots=roots)
+    if args.command == "select":
+        return registry.select(KIT, target, args.query, host=args.host, profile=args.profile,
+                               kinds=tuple(args.kinds or ("mcp", "plugin", "cli", "skill")),
+                               limit=args.limit, skill_roots=roots)
     return registry.search(KIT, target, args.query, stage=args.stage, profile=args.profile,
                            limit=args.limit, skill_roots=roots, candidates=routes.candidates(args.stage))
 
@@ -210,7 +236,7 @@ def main() -> int:
                 },
                 "verified_sources": catalog.check_sources(KIT),
             })
-        elif command in {"discover", "search", "read-skill"}:
+        elif command in {"discover", "search", "select", "read-skill"}:
             _json(_capability_command(args))
         elif command == "sources":
             for item in catalog.sources(KIT):

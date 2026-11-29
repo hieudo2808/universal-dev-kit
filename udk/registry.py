@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shutil
 import subprocess
+import unicodedata
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
@@ -37,6 +39,7 @@ CLI_TOOLS = (
 )
 MAX_FILE = 2 * 1024 * 1024
 BACKEND = "skillrouter-lexical"
+CAPABILITY_BACKEND = "registry-lexical"
 UNITY_PLAYTEST = "bmad-game-dev:src/workflows/gametest/gds-playtest-plan/SKILL.md"
 PROFILE_DEFAULTS = {
     "unity": (
@@ -57,13 +60,122 @@ BUNDLED_GUIDES = {
     "ponytail": {"ponytail", "ponytail-audit", "ponytail-debt", "ponytail-review"},
 }
 
+VIETNAMESE_ALIASES = {
+    "lam ro": "clarify requirements decisions grilling",
+    "yeu cau": "requirements acceptance criteria",
+    "dac ta": "specification",
+    "kiem thu": "test verification",
+    "sua loi": "debug bugfix",
+    "loi": "bug failure",
+    "danh gia ma": "code review",
+    "xem lai ma": "code review",
+    "trien khai": "implement deployment",
+    "thiet ke": "design architecture",
+    "luong lam viec": "workflow",
+    "tro choi": "game unity",
+    "nhiem vu": "quest system game design unity gameplay",
+    "phan thuong": "rewards progression",
+    "giao dien": "ui interface",
+    "trinh duyet": "browser",
+    "tri tue nhan tao": "ai evaluation",
+}
 
-def _entry(kind, name, source, path, relative, status, hosts, policy):
+CAPABILITY_ALIASES = {
+    "grilling": ("grill", "grill-me", "clarify", "requirements"),
+    "systematic-debugging": ("debug", "bugfix", "diagnose"),
+    "verification-before-completion": ("verify", "verification", "done"),
+    "web-perf": ("web", "performance", "browser"),
+    "unity-test": ("unity", "editmode", "playtest"),
+    "openai-docs": ("ai", "agent", "openai"),
+}
+
+
+def _ascii_words(value):
+    value = unicodedata.normalize("NFKD", value.casefold())
+    return "".join(char for char in value if not unicodedata.combining(char)).replace("đ", "d")
+
+
+def normalize_query(query: str) -> str:
+    """Add small Vietnamese and domain aliases before lexical routing."""
+    if not isinstance(query, str):
+        return ""
+    ascii_query = _ascii_words(query)
+    aliases = []
+    for phrase, expansion in VIETNAMESE_ALIASES.items():
+        if re.search(rf"\b{re.escape(phrase)}\b", ascii_query):
+            aliases.append(expansion)
+    for name, values in CAPABILITY_ALIASES.items():
+        if any(re.search(rf"\b{re.escape(value)}\b", ascii_query) for value in (name, *values)):
+            aliases.append(" ".join((name, *values)))
+    return " ".join((query, ascii_query, *aliases)).strip()
+
+
+def _entry(kind, name, source, path, relative, status, hosts, policy, *, availability=None):
     return {
         "id": f"{source}:{relative}", "kind": kind, "name": name, "source": source,
         "path": str(path) if path else None, "relative": relative, "status": status,
         "hosts": list(hosts), "policy": policy,
+        "aliases": list(CAPABILITY_ALIASES.get(str(name).casefold(), ())),
+        "availability": availability or _availability(status, path),
     }
+
+
+def _availability(status, path, *, dependencies=(), host_ok=True):
+    evidence = []
+    if status == "bundled":
+        evidence.append("bundled-file")
+    elif status in {"configured", "disabled"}:
+        evidence.append("configuration-file")
+    elif status == "discovered":
+        evidence.append("manifest-file")
+    elif status == "available":
+        evidence.append("executable-on-path")
+    elif status == "missing":
+        evidence.append("executable-not-on-path")
+    if path and isinstance(path, Path) and path.is_file():
+        evidence.append("path-exists")
+    dependency_records = []
+    for dependency in dependencies:
+        name = str(dependency)
+        executable = name[5:] if name.startswith("path:") else name
+        present = bool(shutil.which(executable))
+        dependency_records.append({"id": hashlib.sha256(executable.encode("utf-8")).hexdigest()[:12],
+                                   "present": present})
+        evidence.append("dependency-present" if present else "dependency-missing")
+    if not host_ok:
+        evidence.append("host-incompatible")
+    return {
+        "ok": status not in {"disabled", "missing"} and all(item["present"] for item in dependency_records) and host_ok,
+        "evidence": list(dict.fromkeys(evidence)),
+        "dependencies": {"ok": all(item["present"] for item in dependency_records), "items": dependency_records},
+        "host_compatible": host_ok,
+    }
+
+
+def _dependencies(config):
+    if not isinstance(config, dict):
+        return ()
+    values = config.get("requires", config.get("dependencies", ()))
+    if isinstance(values, str):
+        values = (values,)
+    if not isinstance(values, (list, tuple)):
+        values = ()
+    result = [value for value in values if _dependency_candidate(value)]
+    command = config.get("command")
+    if isinstance(command, str) and command.strip() and not config.get("url"):
+        value = command.strip()
+        if _dependency_candidate(value):
+            result.append(value)
+    elif isinstance(command, list) and command and _dependency_candidate(command[0]):
+        result.append(command[0])
+    return tuple(dict.fromkeys(result))
+
+
+def _dependency_candidate(value):
+    if not isinstance(value, str):
+        return False
+    name = value.removeprefix("path:")
+    return bool(re.fullmatch(r"[A-Za-z0-9_.+-]+", name) or Path(name).is_absolute())
 
 
 def _config(path, warnings):
@@ -128,13 +240,15 @@ def _configured(entries, data, key, kind, source, path, hosts, status="configure
         if isinstance(config, dict) and config.get("disabled") is True:
             enabled = False
         record_status = "disabled" if status == "configured" and enabled is False else status
-        entries.append(_entry(kind, name, source, path, f"{key}/{name}", record_status, hosts, "reference"))
+        entries.append(_entry(kind, name, source, path, f"{key}/{name}", record_status, hosts, "reference",
+                              availability=_availability(record_status, path, dependencies=_dependencies(config))))
 
 
 def _plugins(entries, data, manifest, source, relative, status, hosts):
     name = data.get("name")
     if isinstance(name, str) and name.strip():
-        entries.append(_entry("plugin", name, source, manifest, relative, status, hosts, "reference"))
+        entries.append(_entry("plugin", name, source, manifest, relative, status, hosts, "reference",
+                              availability=_availability(status, manifest, dependencies=_dependencies(data))))
 
 
 def _bundled(kit, entries, warnings):
@@ -256,6 +370,23 @@ def _preferred(entries, selectors, warnings, *, explicit):
     return result
 
 
+def _conflicts(entries):
+    grouped = {}
+    for entry in entries:
+        if entry["kind"] not in {"mcp", "plugin", "cli"}:
+            continue
+        grouped.setdefault((entry["kind"], entry["name"].casefold()), []).append(entry)
+    conflicts = []
+    for (kind, name), matches in grouped.items():
+        unique = {entry["id"] for entry in matches}
+        if len(unique) < 2:
+            continue
+        hosts = sorted({host for entry in matches for host in entry["hosts"]})
+        conflicts.append({"kind": kind, "name": name, "ids": sorted(unique), "hosts": hosts,
+                          "reason": "same capability name is declared by multiple sources"})
+    return conflicts
+
+
 def discover(kit, project, *, home=None, skill_roots=(), cli_tools=(), profile=None):
     kit, project = Path(kit).resolve(), Path(project).resolve()
     environment = os.environ if home is None else {}
@@ -332,8 +463,12 @@ def discover(kit, project, *, home=None, skill_roots=(), cli_tools=(), profile=N
         entries.append(_entry("cli", tool, "path", executable, tool, "available" if executable else "missing", (), "external"))
     configured = profile in preferences
     preferred = _preferred(entries, preferences.get(profile, PROFILE_DEFAULTS.get(profile, ())), warnings, explicit=configured)
-    return {"entries": sorted(entries, key=lambda entry: (entry["kind"], entry["id"])),
-            "warnings": warnings, "preferred": preferred}
+    entries = sorted(entries, key=lambda entry: (entry["kind"], entry["id"]))
+    conflicts = _conflicts(entries)
+    if conflicts:
+        warnings.extend(f"Capability conflict for {item['kind']} {item['name']!r}; use a source-qualified ID."
+                        for item in conflicts)
+    return {"entries": entries, "warnings": warnings, "preferred": preferred, "conflicts": conflicts}
 
 
 def _route(kit, request):
@@ -363,6 +498,7 @@ def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates
         raise RegistryError("Enter a skill name, source-qualified ID, or search query.")
     if not 1 <= limit <= 20:
         raise RegistryError("Skill search limit must be between 1 and 20.")
+    normalized_query = normalize_query(query)
     listing = discover(kit, project, home=home, skill_roots=skill_roots, profile=profile)
     permitted = None if candidates is None else set(candidates)
     preferred = {item["id"] for item in listing["preferred"]}
@@ -377,16 +513,18 @@ def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates
         )
     ]
     result = {"backend": BACKEND, "hits": [], "warnings": listing["warnings"], "stage": stage, "profile": profile,
-              "preferred": listing["preferred"]}
+              "preferred": listing["preferred"], "normalized_query": normalized_query,
+              "conflicts": listing.get("conflicts", [])}
     key = query.casefold()
-    named = [item for item in chosen if key in {item["name"].casefold(), f"{item['source']}:{item['name']}".casefold()}]
+    named = [item for item in chosen if key in {item["name"].casefold(), f"{item['source']}:{item['name']}".casefold()}
+             or key in {alias.casefold() for alias in item.get("aliases", ())}]
     curated = [item for item in named if permitted and (item["source"], item["relative"]) in permitted]
     if len(curated or named) == 1:
-        query = (curated or named)[0]["id"]
+        normalized_query = (curated or named)[0]["id"]
     elif len(named) > 1:
         result["warnings"].append(f"Several skills match {query!r}. Use one of: {', '.join(item['id'] for item in named)}.")
     try:
-        response = _route(kit, {"action": "search", "entries": chosen, "query": query, "limit": limit,
+        response = _route(kit, {"action": "search", "entries": chosen, "query": normalized_query, "limit": limit,
                                 "preferred": sorted(preferred)})
     except RegistryError as exc:
         result["backend"] = "unavailable"
@@ -397,6 +535,76 @@ def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates
     if response["skipped"]:
         result["warnings"].append(f"SkillRouter skipped {response['skipped']} skill files that changed or became unreadable.")
     return result
+
+
+def _capability_tokens(entry):
+    values = [entry.get("name", ""), entry.get("id", ""), entry.get("relative", ""),
+              *entry.get("aliases", ())]
+    return set(re.findall(r"[a-z0-9]+", _ascii_words(" ".join(values))))
+
+
+def select(kit, project, query, *, host=None, profile=None, kinds=("mcp", "plugin", "cli", "skill"),
+           home=None, skill_roots=(), limit=5):
+    """Select available task capabilities without starting or mutating them.
+
+    Report local selection and alternatives without probing a host runtime.
+    """
+    if not isinstance(query, str) or not query.strip():
+        raise RegistryError("Enter a task capability query.")
+    if host is not None and host not in HOSTS:
+        raise RegistryError(f"Unknown host {host!r}. Choose one of {', '.join(HOSTS)}.")
+    if not 1 <= limit <= 20:
+        raise RegistryError("Capability selection limit must be between 1 and 20.")
+    allowed = set(kinds)
+    if not allowed or not allowed <= {"mcp", "plugin", "cli", "skill"}:
+        raise RegistryError("Capability kinds must be mcp, plugin, cli, or skill.")
+    listing = discover(kit, project, home=home, skill_roots=skill_roots, profile=profile)
+    query_words = set(re.findall(r"[a-z0-9]+", normalize_query(query).casefold()))
+    candidates = []
+    unavailable = []
+    preferred = {entry["id"] for entry in listing["preferred"]}
+    conflicts = {id_: conflict for conflict in listing["conflicts"] for id_ in conflict["ids"]}
+    for entry in listing["entries"]:
+        if entry["kind"] not in allowed:
+            continue
+        if entry["status"] == "bundled" and entry["policy"] != "guide" and entry["id"] != UNITY_PLAYTEST:
+            continue
+        host_ok = not host or not entry["hosts"] or host in entry["hosts"]
+        tokens = _capability_tokens(entry)
+        score = len(query_words & tokens)
+        if query.casefold() == entry["name"].casefold() or query.casefold() == entry["id"].casefold():
+            score += 10
+        if not score:
+            continue
+        score += entry["id"] in preferred
+        conflict = conflicts.get(entry["id"])
+        if conflict and host:
+            compatible_ids = {item["id"] for item in listing["entries"]
+                              if item["id"] in conflict["ids"] and (not item["hosts"] or host in item["hosts"])}
+            if len(compatible_ids) < 2:
+                conflict = None
+        ambiguous = bool(conflict and query.casefold() != entry["id"].casefold() and entry["id"] not in preferred)
+        candidate = {**entry, "score": score, "host_compatible": host_ok,
+                     "locally_eligible": bool(entry["availability"]["ok"]) and host_ok and not ambiguous,
+                     "runtime_verified": False, "conflict": conflict if ambiguous else None}
+        (candidates if candidate["locally_eligible"] else unavailable).append(candidate)
+    priority = {"mcp": 4, "plugin": 3, "cli": 2, "skill": 1}
+    ordering = lambda item: (-item["score"], -priority[item["kind"]], item["id"])
+    candidates.sort(key=ordering)
+    unavailable.sort(key=ordering)
+    return {
+        "backend": CAPABILITY_BACKEND,
+        "query": query,
+        "normalized_query": normalize_query(query),
+        "host": host,
+        "profile": profile,
+        "selected": candidates[:1],
+        "candidates": candidates[:limit] + unavailable[:limit],
+        "fallbacks": candidates[1:limit],
+        "unavailable": unavailable[:limit],
+        "conflicts": listing.get("conflicts", []),
+        "warnings": listing.get("warnings", []),
+    }
 
 
 def read_skill(kit, project, reference, *, home=None, skill_roots=()):

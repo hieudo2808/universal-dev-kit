@@ -41,6 +41,32 @@ def scaffold(kit: Path, root: Path, task: str, relative: str) -> None:
         stage.rename(destination)
 
 
+def scaffold_fast_track(root: Path, task: str, relative: str) -> None:
+    """Create a short but traceable spec for a low-risk change."""
+    destination = root / relative
+    if destination.exists():
+        return
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".udk-fast-track-", dir=destination.parent) as temp:
+        stage = Path(temp) / "draft"
+        stage.mkdir()
+        (stage / "change.md").write_text(
+            f"# {task}\n\n## Scope\n\nTODO: describe the narrow change and affected files.\n\n"
+            "### Requirement: Small change\nTODO: describe the required behavior.\n\n"
+            "#### Scenario: Expected behavior\n- **WHEN** TODO\n- **THEN** TODO\n\n"
+            "## Plan\n- [ ] 1.1 TODO: describe the implementation step\n",
+            encoding="utf-8")
+        (stage / policy.TRACE).write_text(json.dumps({
+            "requirements": [{
+                "id": "R1", "spec": "change.md",
+                "heading": "### Requirement: Small change", "tasks": ["1.1"],
+                "checks": ["check-1"], "manual": [], "review": False,
+            }],
+            "decisions": [],
+        }, indent=2) + "\n", encoding="utf-8")
+        stage.rename(destination)
+
+
 def require_filled_draft(kit: Path, root: Path, task: str) -> None:
     """Validate scaffold contents for callers of the original API."""
     draft = root / "openspec" / "changes" / task

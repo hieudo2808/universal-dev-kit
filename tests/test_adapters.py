@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from devkit import _parser
 from udk.adapters import (
     IGNORE_BODY, LEGACY_AG_MATCHER, LEGACY_IGNORE_BODY, MANIFEST, SHARED_POINTER,
     AdapterError, _event_commands, install, uninstall,
@@ -40,6 +41,14 @@ class AdapterTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_cli_defaults_to_shared_mode_and_exposes_capability_selection(self):
+        init = _parser().parse_args(["init", str(self.root)])
+        self.assertEqual(install(self.root, self.kit, ("codex",), False, init.mode)["mode"], "shared")
+        install(self.root, self.kit, ("codex",), False, "standalone")
+        self.assertEqual(install(self.root, self.kit, ("codex",), False, init.mode)["mode"], "standalone")
+        select = _parser().parse_args(["select", "browser test", "--host", "codex", "--kind", "mcp"])
+        self.assertEqual((select.host, select.kinds), ("codex", ["mcp"]))
 
     def git(self, *args, cwd=None):
         return subprocess.check_output(["git", "-C", str(cwd or self.root), *args], stderr=subprocess.PIPE)
@@ -170,6 +179,33 @@ class AdapterTests(unittest.TestCase):
         self.assertFalse((self.root / ".universal-dev-kit/udk").exists())
         self.assertEqual(checks.read_bytes(), b'{"commands":[],"manual":["custom"]}')
 
+    def test_shared_mode_pins_runtime_until_project_is_reinitialized(self):
+        self.git("init", "-q", cwd=self.kit)
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test",
+                 "add", ".", cwd=self.kit)
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test",
+                 "commit", "--allow-empty", "-qm", "kit", cwd=self.kit)
+        install(self.root, self.kit, ("codex",), False, mode="shared")
+        manifest = json.loads((self.root / MANIFEST).read_text(encoding="utf-8"))
+        original = self.git("rev-parse", "HEAD", cwd=self.kit).decode().strip()
+        self.assertEqual(manifest["shared_revision"], original)
+        wrapper = self.root / ".universal-dev-kit/devkit.py"
+        (self.kit / "devkit.py").write_text("print('new central runtime')", encoding="utf-8")
+        blocked = subprocess.run(
+            [sys.executable, str(wrapper)], cwd=self.root, text=True,
+            capture_output=True, check=False,
+        )
+        self.assertEqual((blocked.returncode, blocked.stdout.strip()), (0, "devkit"))
+        self.git("add", "devkit.py", cwd=self.kit)
+        self.git("-c", "user.email=test@example.test", "-c", "user.name=Test",
+                 "commit", "-qm", "next release", cwd=self.kit)
+        self.assertEqual(subprocess.check_output([sys.executable, str(wrapper)], text=True).strip(), "devkit")
+        install(self.root, self.kit, ("codex",), False, mode="shared")
+        self.assertEqual(
+            subprocess.check_output([sys.executable, str(wrapper)], cwd=self.root, text=True).strip(),
+            "new central runtime",
+        )
+
     def test_existing_tracked_manifest_does_not_leak_shared_path_or_change_staging(self):
         self.git("init", "-q")
         install(self.root, self.kit, ("codex",), False)
@@ -266,7 +302,7 @@ class AdapterTests(unittest.TestCase):
         data = json.loads(response.stdout.decode("utf-8"))
         self.assertEqual(data["input"], payload)
         self.assertEqual(data["argv"][-2:], ["--project", str(worktree)])
-        self.assertEqual(Path(data["script"]), self.root / ".universal-dev-kit/devkit.py")
+        self.assertEqual(Path(data["script"]), self.kit / "devkit.py")
 
     def test_native_command_returns_actionable_denial_in_a_fresh_clone(self):
         self.git("init", "-q")

@@ -135,7 +135,7 @@ def _spec_digest(path: Path, ignore_progress: bool = True) -> str | None:
         if member.is_file():
             name = member.relative_to(path).as_posix()
             content = member.read_bytes()
-            if ignore_progress and name == "tasks.md":
+            if ignore_progress and name in ("tasks.md", "change.md"):
                 # Ticking an OpenSpec task records progress, while task text remains approved.
                 content = TASK_CHECKBOX.sub(rb"\1[ ]", content)
             _add(digest, name.encode("utf-8"))
@@ -158,7 +158,12 @@ def _digest(path: Path, state: dict, content: bytes | None) -> str | None:
     digest = hashlib.sha256()
     _add(digest, spec.encode("ascii"))
     _add(digest, json.dumps([state["task"], state["spec"], state.get("task_instance")]).encode("utf-8"))
-    _add(digest, json.dumps(policy.dimensions(state), sort_keys=True).encode("utf-8"))
+    settings = policy.dimensions(state)
+    if "components" not in state and settings["profile"] == "default":
+        settings.pop("components")  # Preserve approval for existing default-profile tasks.
+    if state.get("fast_track"):
+        settings["fast_track"] = True
+    _add(digest, json.dumps(settings, sort_keys=True).encode("utf-8"))
     _add(digest, b"missing checks" if content is None else b"checks\0" + content)
     return digest.hexdigest()
 
@@ -171,7 +176,9 @@ def _inspect(root: Path, state: dict, content: bytes | None) -> dict:
     except policy.PolicyError as error:
         checks = None
         issues.append(str(error))
-    spec = policy.specification(_spec_path(root, state["spec"]), config=checks, state=settings)
+    spec_state = {**settings, "legacy_spec_allowed": "components" not in state,
+                  "fast_track": bool(state.get("fast_track"))}
+    spec = policy.specification(_spec_path(root, state["spec"]), config=checks, state=spec_state)
     baseline = policy.BASELINE_CHECKS.get(settings["kind"])
     if baseline and checks and _baseline_signature(state, checks) != state.get("baseline_check", {}).get("signature"):
         issues.append(f"Capture the '{baseline[0]}' result with 'baseline' before approval.")
@@ -267,10 +274,12 @@ def _describe(root: Path, state: dict | None) -> dict:
     response = {**settings, "phase": "clarify", "task": state["task"], "spec": state["spec"],
                 "message": "Awaiting approval of the specification.", "verification": None,
                 "pending_manual": [], "needs_verification": False, "pending_evidence": [],
-                "legacy_spec": spec.is_file(), "baseline_check": state.get("baseline_check")}
+                "legacy_spec": spec.is_file(),
+                "fast_track": bool(state.get("fast_track")), "baseline_check": state.get("baseline_check")}
     if result is not None:
         response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False,
-                                    "id": result.get("id"), "checks": result.get("checks", {}),
+                                    "id": result.get("id"), "spec": result.get("spec"),
+                                    "checks": result.get("checks", {}),
                                     "log_directory": result.get("log_directory")}
     if actual is None or actual != approved:
         if actual is None:
@@ -326,7 +335,8 @@ def _baseline(root: Path, state: dict) -> dict:
     return _snapshot(root, exclude=state["spec"], exclude_checks="baseline_commit" in state)
 
 
-def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=None) -> dict:
+def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=None,
+          components=(), fast_track=None) -> dict:
     """Record the worktree before implementation. The spec can be written afterward."""
     if not TASK_ID.fullmatch(task):
         raise WorkflowError("Task ID must start with a letter or digit and use only letters, digits, hyphens, or underscores.")
@@ -334,10 +344,14 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
     relative = _spec_path(root, spec).relative_to(root.resolve()).as_posix()
     requested = {key: value for key, value in (("kind", kind), ("risk", risk), ("profile", profile))
                  if value is not None}
+    if components:
+        requested["components"] = list(components)
     try:
         settings = policy.dimensions(requested)
     except policy.PolicyError as error:
         raise WorkflowError(str(error)) from error
+    if fast_track and (settings["risk"] != "low" or settings["kind"] not in ("feature", "bugfix", "refactor")):
+        raise WorkflowError("Fast Track is only available for low risk feature, bugfix, and refactor tasks.")
     with _lock(path):
         state = _read_state(path)
         if state is not None:
@@ -346,6 +360,8 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
                 for key, value in requested.items():
                     if current[key] != value:
                         raise WorkflowError(f"Active task {task} uses {key} {current[key]}, requested {value}.")
+                if fast_track is not None and bool(state.get("fast_track")) != fast_track:
+                    raise WorkflowError(f"Active task {task} fast-track setting does not match the request.")
                 return current
             if current["phase"] != "done":
                 raise WorkflowError(f"Task {state['task']} is still active in this worktree.")
@@ -354,7 +370,8 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
         fingerprints = {name: _worktree_file(root.resolve() / name) for name in dirty}
         state = {"schema": 1, "task": task, "spec": relative, "task_instance": uuid4().hex, **settings,
                  "baseline": baseline["snapshot"], "baseline_commit": baseline["commit"],
-                 "baseline_files": fingerprints}
+                 "baseline_files": fingerprints,
+                 "fast_track": bool(fast_track)}
         _write_state(path, state)
         return _describe(root, state)
 
@@ -570,17 +587,24 @@ def _implementation_fingerprint(root: Path, name: str) -> str:
     return _worktree_file(_evidence_path(root, name))
 
 
-def _review_fingerprint(root: Path, name: str) -> str:
+def _review_record(root: Path, name: str, state: dict) -> tuple[dict, str]:
     path = _evidence_path(root, name)
     if not path.is_file():
         raise WorkflowError(f"Review evidence is missing: {name}.")
     try:
-        content = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as error:
+        content = path.read_bytes()
+    except OSError as error:
         raise WorkflowError(f"Could not read review evidence {name}: {error}.") from error
-    if not content.strip():
-        raise WorkflowError(f"Review evidence is empty: {name}.")
-    return _file_digest(path).hex()
+    expected = state.get("verification") or {}
+    try:
+        record = policy.review_record(
+            content,
+            source_revision=expected.get("snapshot"),
+            spec_digest=expected.get("spec"),
+        )
+    except policy.PolicyError as error:
+        raise WorkflowError(f"Invalid review evidence {name}: {error}") from error
+    return record, hashlib.sha256(content).hexdigest()
 
 
 def _evidence_issues(root: Path, state: dict, assessed: dict) -> list[str]:
@@ -606,16 +630,20 @@ def _evidence_issues(root: Path, state: dict, assessed: dict) -> list[str]:
                 issues.append(f"Link successful checks for {name}: {', '.join(sorted(missing))}.")
         if requirement["review"]:
             review = proof.get("review")
-            if review:
-                try:
-                    if review["fingerprint"] != _review_fingerprint(root, review["path"]):
-                        review = None
-                except (OSError, WorkflowError):
-                    review = None
             if not review:
                 issues.append(f"Record current independent review evidence for {name}.")
-            elif name != policy.TASK_REVIEW and assessed["risk"] == "high" and review["source"] != "human":
-                issues.append(f"Get human review confirmation for high-risk requirement {name}.")
+                continue
+            try:
+                record, fingerprint = _review_record(root, review["path"], state)
+            except WorkflowError as error:
+                issues.append(str(error))
+                continue
+            if review.get("fingerprint") != fingerprint or review.get("record") != record:
+                issues.append(f"Record current independent review evidence for {name}.")
+            elif record["verdict"] == "FAIL":
+                issues.append(f"Review verdict FAIL for {name}.")
+            elif assessed["risk"] == "high" and review.get("provenance") != "human-confirmed":
+                issues.append(f"Get verified reviewer provenance via human review confirmation for {name}.")
     return issues
 
 
@@ -670,8 +698,19 @@ def _prepare_evidence(root: Path, state: dict, requirement: str, *, implementati
     record["checks"] = sorted(set(prior.get("checks", ())) | set(checks))
     record["manual"] = sorted(set(prior.get("manual", ())) | set(manual))
     if review:
-        record["review"] = {"path": review, "reviewer": reviewer.strip(), "source": review_source,
-                            "fingerprint": _review_fingerprint(root, review)}
+        review_data, fingerprint = _review_record(root, review, state)
+        if review_data["reviewer_identity"] != reviewer.strip():
+            raise WorkflowError("Declared reviewer identity does not match the structured review record.")
+        if review_data["reviewer_provenance"]["source"] != review_source:
+            raise WorkflowError("Declared review source does not match the structured review record.")
+        record["review"] = {
+            "path": review,
+            "reviewer": reviewer.strip(),
+            "source": review_source,
+            "provenance": "declared",
+            "record": review_data,
+            "fingerprint": fingerprint,
+        }
     token_data = [state["verification"]["id"], requirement, record]
     token = hashlib.sha256(json.dumps(token_data, sort_keys=True).encode("utf-8")).hexdigest()
     return token, record
@@ -683,7 +722,8 @@ def pending_evidence(root: Path, requirement: str, *, with_context: bool = False
     return (token, state["task"], state["spec"]) if with_context else token
 
 
-def record_evidence(root: Path, requirement: str, *, expected: str | None = None, **fields) -> dict:
+def record_evidence(root: Path, requirement: str, *, expected: str | None = None,
+                    human_confirmed: bool = False, **fields) -> dict:
     """Link implementation and review artifacts to a named requirement and the current receipt."""
     path = _state_path(root)
     with _lock(path):
@@ -691,6 +731,10 @@ def record_evidence(root: Path, requirement: str, *, expected: str | None = None
         token, record = _prepare_evidence(root, state, requirement, **fields)
         if expected is not None and expected != token:
             raise WorkflowError("The verification or evidence changed during confirmation. Review it again.")
+        if fields.get("review_source") == "human" and fields.get("review"):
+            if not human_confirmed or expected is None:
+                raise WorkflowError("Human review requires interactive confirmation of this record.")
+            record["review"]["provenance"] = "human-confirmed"
         records = state.setdefault("evidence", {})
         if records.get(requirement) != record:
             records[requirement] = record

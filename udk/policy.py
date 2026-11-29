@@ -10,12 +10,45 @@ import re
 KINDS = ("feature", "bugfix", "refactor", "research", "review")
 RISKS = ("low", "normal", "high")
 PROFILES = ("default", "unity", "web", "ai")
-PROFILE_CHECKS = {"default": (), "unity": ("edit-mode",), "web": ("build", "test", "smoke"), "ai": ("eval",)}
+PROFILE_CHECKS = {
+    "default": (),
+    "unity": ("compile", "edit-mode"),
+    "web": ("build", "test", "smoke"),
+    "ai": ("eval",),
+}
+COMPONENT_CHECKS = {
+    "unity": {
+        "gameplay": ("play-mode",),
+        "production-build": ("build",),
+        "ui": ("play-mode", "visual"),
+        "network": ("integration",),
+        "scene": ("scene-validation",),
+        "prefab": ("prefab-validation",),
+    },
+    "web": {
+        "ui": ("browser",),
+        "api": ("integration",),
+        "production-build": ("build",),
+        "security": ("security",),
+    },
+    "ai": {
+        "tool": ("integration",),
+        "mcp": ("integration",),
+        "prompt": ("eval",),
+        "model": ("eval", "quality"),
+        "inference": ("integration", "inference"),
+        "production-build": ("build", "integration"),
+    },
+}
+COMPONENTS = tuple(sorted({component for groups in COMPONENT_CHECKS.values() for component in groups}))
 CHECKS = Path(".universal-dev-kit/checks.json")
 TRACE = "trace.json"
 TASK_REVIEW = "@task"
 BASELINE_CHECKS = {"bugfix": ("repro", 1), "refactor": ("regression", 0)}
 HIGH_RISK_ACCEPTANCE = "high-risk acceptance"
+REVIEW_VERDICTS = ("PASS", "FAIL")
+REVIEW_SEVERITIES = ("info", "low", "medium", "high", "critical", "blocking")
+REVIEW_STATUSES = ("open", "resolved", "accepted")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 TASK_LINE = re.compile(r"^[ \t]*(?:[-+*]|[0-9]+[.)])[ \t]+\[([ xX])\][ \t]*(.*)$", re.MULTILINE)
 TASK_NUMBER = re.compile(r"([0-9]+(?:\.[0-9]+)*)[ \t]+(.+)\Z")
@@ -35,12 +68,79 @@ class PolicyError(Exception):
     """The specification and check configuration are incomplete or inconsistent."""
 
 
-def dimensions(state: dict) -> dict[str, str]:
+def review_record(content: bytes | None, *, source_revision: str | None,
+                  spec_digest: str | None) -> dict:
+    """Validate a review record against the exact verified source and spec."""
+    if content is None:
+        raise PolicyError("Missing structured review record.")
+    try:
+        value = json.loads(content.decode("utf-8-sig"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise PolicyError("Review evidence must be a UTF-8 JSON record.") from error
+    if not isinstance(value, dict):
+        raise PolicyError("Review evidence must be a JSON object.")
+    verdict = value.get("verdict")
+    if verdict not in REVIEW_VERDICTS:
+        raise PolicyError("Review verdict must be PASS or FAIL.")
+    identity = value.get("reviewer_identity")
+    if not isinstance(identity, str) or not identity.strip():
+        raise PolicyError("Review evidence needs a declared reviewer_identity.")
+    provenance = value.get("reviewer_provenance")
+    if not isinstance(provenance, dict):
+        raise PolicyError("Review evidence needs reviewer_provenance with source and status.")
+    source = provenance.get("source")
+    status = provenance.get("status")
+    if source not in ("human", "session") or status != "declared":
+        raise PolicyError("Review artifacts declare provenance. A self-asserted verified status is invalid.")
+    revision = value.get("source_revision")
+    if not isinstance(revision, str) or not revision.strip() or revision != source_revision:
+        raise PolicyError("Review source_revision does not match the verified source.")
+    digest = value.get("spec_digest")
+    if not isinstance(digest, str) or not digest.strip() or digest != spec_digest:
+        raise PolicyError("Review spec_digest does not match the verified specification.")
+    findings = value.get("findings")
+    if not isinstance(findings, list):
+        raise PolicyError("Review findings must be a list.")
+    seen = set()
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise PolicyError("Each review finding must be an object.")
+        finding_id = finding.get("id")
+        severity = finding.get("severity")
+        finding_status = finding.get("status")
+        summary = finding.get("summary")
+        if (not isinstance(finding_id, str) or not IDENTIFIER.fullmatch(finding_id) or finding_id in seen or
+                severity not in REVIEW_SEVERITIES or finding_status not in REVIEW_STATUSES or
+                not isinstance(summary, str) or not summary.strip()):
+            raise PolicyError("Each review finding needs a unique id, summary, severity, and resolution status.")
+        seen.add(finding_id)
+    blocking = [finding["id"] for finding in findings
+                if finding["severity"] in ("blocking", "critical", "high") and finding["status"] != "resolved"]
+    if verdict == "PASS" and blocking:
+        raise PolicyError("A PASS review cannot contain unresolved blocking findings.")
+    return {
+        "verdict": verdict,
+        "findings": findings,
+        "reviewer_identity": identity.strip(),
+        "reviewer_provenance": {"source": source, "status": status},
+        "source_revision": revision,
+        "spec_digest": digest,
+    }
+
+
+def dimensions(state: dict) -> dict:
+    components = state.get("components", [])
     values = {"kind": state.get("kind", "feature"), "risk": state.get("risk", "normal"),
-              "profile": state.get("profile", "default")}
+              "profile": state.get("profile", "default"),
+              "components": components}
     for key, choices in (("kind", KINDS), ("risk", RISKS), ("profile", PROFILES)):
         if values[key] not in choices:
             raise PolicyError(f"Invalid {key}: {values[key]!r}. Choose one of {', '.join(choices)}.")
+    if (not isinstance(values["components"], list) or
+            any(not isinstance(component, str) or not IDENTIFIER.fullmatch(component)
+                for component in values["components"]) or
+            len(set(values["components"])) != len(values["components"])):
+        raise PolicyError("components must be a list of unique valid component IDs.")
     return values
 
 
@@ -86,6 +186,26 @@ def verification_config(content: bytes | None, state: dict) -> dict:
             raise PolicyError(f"Verification command {name} must have a nonempty array of argument strings.")
         parsed[name] = argv
     required = set(PROFILE_CHECKS[settings["profile"]])
+    for component in settings["components"]:
+        if component not in COMPONENT_CHECKS.get(settings["profile"], {}):
+            raise PolicyError(
+                f"Component {component!r} is not supported by profile {settings['profile']!r}. "
+                f"Choose one of {', '.join(sorted(COMPONENT_CHECKS.get(settings['profile'], {})))}."
+            )
+        required.update(COMPONENT_CHECKS[settings["profile"]][component])
+    profile = settings["profile"]
+    writing = settings["kind"] not in ("research", "review")
+    if profile == "unity" and writing and not settings["components"]:
+        required.update(("play-mode", "build"))
+    if profile == "ai" and writing and settings["kind"] == "feature":
+        required.add("integration")
+    if settings["risk"] == "high" and writing:
+        if profile == "unity":
+            required.update(("play-mode", "build"))
+        elif profile == "ai":
+            required.update(("quality", "integration"))
+        elif profile == "web":
+            required.add("integration")
     if settings["kind"] in BASELINE_CHECKS:
         required.add(BASELINE_CHECKS[settings["kind"]][0])
     required.update(_strings(raw.get("required", []), "Required verification commands", identifiers=True))
@@ -157,7 +277,8 @@ def _plan(text: str, issues: list[str]) -> dict:
     return tasks
 
 
-def _declared_requirements(draft: Path, issues: list[str], *, design: str | None = None) -> set[tuple[str, str]]:
+def _declared_requirements(draft: Path, issues: list[str], *, design: str | None = None,
+                           design_name: str = "design.md") -> set[tuple[str, str]]:
     declared = set()
     if design is None:
         files = sorted((draft / "specs").rglob("spec.md"))
@@ -166,7 +287,7 @@ def _declared_requirements(draft: Path, issues: list[str], *, design: str | None
         entries = [(p.relative_to(draft).as_posix(), _markdown(p, issues, p.relative_to(draft).as_posix()))
                    for p in files]
     else:
-        entries = [("design.md", design)]
+        entries = [(design_name, design)]
     for label, text in entries:
         headings = list(REQUIREMENT.finditer(text))
         if not headings:
@@ -307,9 +428,17 @@ def specification(path: Path, *, config: dict | None = None, state: dict | None 
         text = _markdown(path, issues, path.name)
         if not re.search(r"(?m)^\s*[^#\s]", text):
             issues.append(f"Describe the requirements in {path.name}.")
-        if state and (state["risk"] == "high" or state["profile"] != "default" or state["kind"] != "feature"):
+        if state and (state["risk"] == "high" or state["profile"] != "default" or
+                      state["kind"] != "feature" or not state.get("legacy_spec_allowed", False)):
             issues.append("This policy requires an OpenSpec directory with a numbered plan and trace.json.")
         return {"issues": issues, "tasks": {}, "requirements": {}}
+    if state and state.get("fast_track"):
+        summary = _markdown(path / "change.md", issues, "change.md")
+        _sections(summary, ("Scope",), issues, "change.md")
+        tasks = _plan(summary, issues)
+        declared = _declared_requirements(path, issues, design=summary, design_name="change.md")
+        requirements = _trace(path, declared, tasks, config, issues)
+        return {"issues": issues, "tasks": tasks, "requirements": requirements}
     proposal = _markdown(path / "proposal.md", issues, "proposal.md")
     _sections(proposal, PROPOSAL_SECTIONS, issues, "proposal.md")
     design = _markdown(path / "design.md", issues, "design.md")

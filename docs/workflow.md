@@ -56,7 +56,7 @@ người dùng.
 | `research` | Giữ nguyên product so với lúc bắt đầu. Ghi báo cáo và liên kết vào yêu cầu của task. |
 | `review` | Có thể review diff sẵn có lúc mở task. Giữ nguyên product trong khi review và ghi báo cáo độc lập. |
 
-Rủi ro `low` và `normal` dùng các cổng nền giống nhau. `high` yêu cầu
+Rủi ro `low` và `normal` dùng các cổng nền giống nhau khi không bật Fast Track. `high` yêu cầu
 `high-risk acceptance` qua terminal. Task sửa code rủi ro cao cần review
 độc lập tổng thể. Yêu cầu rủi ro cao đã bật `review: true` cần xác nhận
 từ người dùng cho review của yêu cầu đó.
@@ -70,9 +70,9 @@ mục đã được Git bỏ qua hoặc bên ngoài project.
 | `--profile` | ID kiểm chứng tối thiểu |
 |---|---|
 | `default` | Ít nhất một lệnh dự án |
-| `unity` | `edit-mode` |
-| `web` | `build`, `test`, `smoke` |
-| `ai` | `eval` |
+| `unity` | `compile`, `edit-mode`. Gameplay thêm `play-mode`, UI thêm `play-mode` và `visual`, production-build thêm `build`. Scene, prefab và network lần lượt thêm `scene-validation`, `prefab-validation` và `integration`. Task sửa sản phẩm chưa khai component hoặc rủi ro cao cần cả `play-mode` và `build`. |
+| `web` | `build`, `test`, `smoke`. UI thêm `browser`, API hoặc task sửa sản phẩm rủi ro cao thêm `integration`, security thêm `security`. |
+| `ai` | `eval`. Feature, tool và MCP cần `integration`. Inference thêm `inference` và `integration`, model thêm `quality`, production-build thêm `build` và `integration`. Task sửa sản phẩm rủi ro cao cần `quality` và `integration`. |
 
 Ví dụ Web. Mỗi script pnpm cần tồn tại trong project.
 
@@ -98,6 +98,19 @@ tiên và cảnh báo cho cấu hình chưa tìm thấy. Chọn `--skill-root PA
 lần để thêm thư mục skill. Khám phá cấu hình Codex TOML dùng Python ≥3.11
 hoặc `tomli` đã có sẵn.
 
+Thêm component vào task bằng cách lặp `--component gameplay`,
+`--component production-build`, `--component tool` hoặc component phù hợp
+với profile. `select QUERY --host HOST` xếp hạng skill, MCP, plugin và CLI
+theo bằng chứng cục bộ. Kết quả gồm ứng viên đầu tiên, fallback đủ điều kiện,
+và mục thiếu dependency hoặc bị trùng. Dùng ID đầy đủ khi có xung đột.
+`runtime_verified: false` yêu cầu kiểm tra tool và quyền trong host trước khi
+dùng. Registry đọc cấu hình và kiểm tra executable, còn health của endpoint,
+phiên bản Unity và danh sách tool thực tế cần bằng chứng từ host.
+
+Fast Track dùng `start ID --fast-track --risk low`. Điền scope, scenario và
+checklist trong `change.md`, rồi liên kết check thật trong `trace.json`.
+Approval, `verify`, evidence và quy tắc DONE vẫn áp dụng.
+
 ## Duyệt và bàn giao
 
 Duyệt gắn với spec, kind, risk, profile và cấu hình kiểm chứng. Chỉ tick
@@ -109,7 +122,7 @@ commit trước lần kiểm chứng dùng để bàn giao.
 
 ~~~powershell
 python .universal-dev-kit/devkit.py evidence R1 --implementation src/filter.ts --check test
-python .universal-dev-kit/devkit.py evidence '@task' --review '@evidence/review.md' --reviewer 'review-session-42' --review-source session
+python .universal-dev-kit/devkit.py evidence '@task' --review '@evidence/review.json' --reviewer 'review-session-42' --review-source session
 python .universal-dev-kit/devkit.py complete --accept 'Keyboard navigation'
 ~~~
 
@@ -120,9 +133,27 @@ research/review có thể liên kết báo cáo `@evidence/report.md` bằng
 để tìm thư mục báo cáo riêng của worktree. Việc ghi report ở đó sau
 `verify` giữ nguyên snapshot sản phẩm.
 
-Review cần bằng chứng có nội dung và định danh người hoặc phiên độc lập.
-Đặt `--review-source human` và chuẩn bị xác nhận trong terminal cho review
-của người dùng. Khi review được yêu cầu ở cả mức task và requirement,
+Review phải là JSON có cấu trúc và khớp receipt hiện tại. Dùng mẫu sau.
+
+~~~json
+{
+  "verdict": "PASS",
+  "findings": [
+    {"id": "F1", "summary": "No blocking issue", "severity": "info", "status": "resolved"}
+  ],
+  "reviewer_identity": "review-session-42",
+  "reviewer_provenance": {"source": "session", "status": "declared"},
+  "source_revision": "<verification.snapshot>",
+  "spec_digest": "<verification spec digest>"
+}
+~~~
+
+`FAIL` hoặc finding `high`, `critical`, `blocking` chưa `resolved` chặn
+DONE. Lấy `verification.snapshot` và `verification.spec` từ `status --json`.
+Record luôn khai `declared`. UDK ghi `human-confirmed` sau khi người dùng
+dùng `--review-source human` và xác nhận trong terminal cho đúng receipt.
+Task rủi ro cao yêu cầu xác nhận đó. Xác nhận cục bộ dựa trên người vận hành
+terminal. Chưa có adapter xác thực danh tính qua host. Khi review được yêu cầu ở cả mức task và requirement,
 ghi cho `@task` và các ID tương ứng. Lặp `--accept` cho mọi mục thủ công
 của cùng receipt. Thay đổi receipt hoặc bằng chứng trong lúc xác nhận
 yêu cầu xem lại.

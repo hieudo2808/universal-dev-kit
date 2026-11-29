@@ -111,6 +111,40 @@ enabled = true
             with self.assertRaisesRegex(registry.RegistryError, "Node.js 20"):
                 self.read(GRILLING)
 
+    def test_vietnamese_prompt_is_normalized_for_english_skill_routing(self):
+        result = self.search("Hãy làm rõ yêu cầu và quyết định", stage="clarify")
+        self.assertEqual(result["backend"], registry.BACKEND)
+        self.assertIn("grilling", [item["name"] for item in result["hits"]])
+        normalized = registry.normalize_query("Tạo hệ thống nhiệm vụ cho game và phần thưởng")
+        self.assertIn("quest system", normalized)
+        self.assertIn("rewards", normalized)
+
+    def test_selects_task_capabilities_with_host_filter_and_fallback(self):
+        self.write(self.project, ".claude/settings.json", json.dumps({
+            "mcpServers": {"browser-check": {"command": "missing-browser-check", "requires": ["path:git"]}},
+            "enabledPlugins": {"browser-fallback": True},
+        }))
+        selected = registry.select(KIT, self.project, "browser test",
+                                   home=self.home, host="claude", kinds=("mcp", "plugin", "cli"))
+        self.assertEqual(selected["backend"], registry.CAPABILITY_BACKEND)
+        self.assertEqual(selected["selected"][0]["name"], "browser-fallback")
+        self.assertTrue(selected["unavailable"])
+        self.assertTrue(any(item["name"] == "browser-check" for item in selected["candidates"]))
+
+    def test_discovery_reports_conflicts_dependencies_and_availability_evidence(self):
+        self.write(self.project, ".mcp.json", json.dumps({"mcpServers": {
+            "same-tool": {"command": "missing-same-tool", "requires": ["missing-same-dependency"]},
+        }}))
+        self.write(self.home, ".claude/settings.json", json.dumps({"mcpServers": {
+            "same-tool": {"command": "missing-same-tool"},
+        }}))
+        result = self.discover(cli_tools=("missing-registry-tool",))
+        self.assertTrue(any(conflict["name"] == "same-tool" for conflict in result["conflicts"]))
+        mcp = next(item for item in result["entries"] if item["kind"] == "mcp" and item["name"] == "same-tool")
+        self.assertIn("dependencies", mcp["availability"])
+        self.assertFalse(mcp["availability"]["dependencies"]["ok"])
+        self.assertTrue(mcp["availability"]["evidence"])
+
     @unittest.skipUnless(_node_supported(), "SkillRouter integration needs real Node.js 20+")
     def test_actual_pinned_router_ranks_and_reads_without_using_host_router_home(self):
         fake_router_home = self.home / ".skillrouter"

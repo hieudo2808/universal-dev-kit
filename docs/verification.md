@@ -37,15 +37,14 @@ python -B -m unittest discover -s tests -v
 python -B devkit.py source-check
 ~~~
 
-Suite gồm hồi quy policy, lệnh kiểm chứng thật trong fixture Git, adapter và
-payload compliance, cài đặt/di chuyển chế độ, clone/worktree và SkillRouter
-engine với Node. Trên Windows với Python 3.15 và Node 24.20, suite chạy thành
-công 57/57, bộ tái hiện chạy 34/34 và `source-check` xác thực 9/9 nguồn.
+Suite gồm hồi quy policy, review record, lệnh kiểm chứng thật trong fixture Git,
+adapter và payload compliance, cài đặt/di chuyển chế độ, clone/worktree,
+shared runtime pinning và SkillRouter engine với Node. Máy test chạy Windows,
+Python 3.15 và Node 24.20.
 CI định nghĩa Windows, Ubuntu và macOS. Kết quả ở đây đến từ máy Windows.
 
-Fixture Web trên Windows đã chạy `pnpm run build`, `pnpm run test` và
-`pnpm run smoke`. Assertion đỏ chặn bàn giao. Sau khi sửa và liên kết
-kết quả test với yêu cầu, task lên `DONE`. Bộ eval lexical của SkillRouter
+Fixture Web, Unity và AI đã chạy qua `verify` và `complete`. Xem kết quả
+cụ thể trong [acceptance matrix](acceptance.md). Bộ eval lexical của SkillRouter
 đã qua ngưỡng CI upstream trên 62 prompt, với top-1 92% và top-3 98%.
 
 Codex CLI có thêm ca kiểm tra thật bằng app-server chạy nền trong project
@@ -54,7 +53,8 @@ thái untrusted và 0 lỗi hay cảnh báo. `skills/list` trả skill của rep
 lỗi. Hook cần bước duyệt của host trước khi chạy trong phiên chat.
 Máy thử có Codex CLI 0.171.0-alpha.13.2 ở trạng thái chưa đăng nhập, chưa có
 `claude` và `agy` trên PATH. Chưa có ca hội thoại đã đăng nhập phát hook
-trên ba host.
+trên ba host. Xem [acceptance matrix](acceptance.md) để phân biệt rõ các
+ca mô phỏng với ca BLOCKED do thiếu authenticated host runtime.
 
 Ca kiểm thử còn lại cho từng host là mở project thử, cho phép hook của
 project, xác minh prompt được hướng vào task, rồi thử sửa trước và sau

@@ -6,8 +6,9 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from udk import workflow
+from udk import adapters, workflow
 
 KIT = Path(__file__).resolve().parents[1]
 
@@ -52,7 +53,8 @@ class NativeFlowTests(unittest.TestCase):
         self.run_command(["git", "init", "-q"])
         (self.root / "app.txt").write_text("healthy", encoding="utf-8")
         (self.root / "src").mkdir()
-        self.run_kit("init", str(self.root), "--mode", "shared")
+        with patch.object(adapters, "_shared_version", return_value=(KIT, adapters._runtime_digest(KIT), True)):
+            adapters.install(self.root, KIT, ("codex", "claude", "antigravity"), True, "shared")
         self.config = self.root / ".universal-dev-kit" / "checks.json"
         self.config.write_text(json.dumps({
             "commands": [[sys.executable, "-c", "from pathlib import Path; "
