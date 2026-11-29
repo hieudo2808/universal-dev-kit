@@ -53,7 +53,8 @@ class NativeFlowTests(unittest.TestCase):
         self.run_command(["git", "init", "-q"])
         (self.root / "app.txt").write_text("healthy", encoding="utf-8")
         (self.root / "src").mkdir()
-        with patch.object(adapters, "_shared_version", return_value=(KIT, adapters._runtime_digest(KIT), True)):
+        digest = adapters._runtime_digest(KIT)
+        with patch.object(adapters, "_shared_version", return_value=(KIT, digest, digest)):
             adapters.install(self.root, KIT, ("codex", "claude", "antigravity"), True, "shared")
         self.config = self.root / ".universal-dev-kit" / "checks.json"
         self.config.write_text(json.dumps({

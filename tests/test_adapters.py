@@ -36,7 +36,7 @@ class AdapterTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="udk adapter path ")
         self.root = (Path(self.temp.name) / "project with spaces").resolve()
         self.root.mkdir()
-        self.kit = Path(self.temp.name) / "kit"
+        self.kit = (Path(self.temp.name) / "kit").resolve()
         make_kit(self.kit)
 
     def tearDown(self):
@@ -232,7 +232,7 @@ class AdapterTests(unittest.TestCase):
     def test_shared_wrapper_honors_explicit_project_paths_from_other_worktree(self):
         self.git("init", "-q")
         self.git("-c", "user.email=test@example.test", "-c", "user.name=Test", "commit", "--allow-empty", "-qm", "start")
-        linked = Path(self.temp.name) / "linked"
+        linked = (Path(self.temp.name) / "linked").resolve()
         self.git("worktree", "add", "--detach", "-q", str(linked))
         (self.kit / "devkit.py").write_text(
             "import argparse\nfrom pathlib import Path\n"
