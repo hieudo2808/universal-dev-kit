@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import json
 from pathlib import Path
 import subprocess
@@ -86,21 +87,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse((self.root / name).exists())
         self.assertFalse(workflow.status(self.root)["needs_verification"])
         with self.assertRaisesRegex(workflow.WorkflowError, "missing or empty"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         spec = self.open_task()
         self.git("add", spec.relative_to(self.root).as_posix())
         self.app.write_text("unapproved edit", encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "outside the specification"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         self.git("restore", "--", "app.txt")
-        approved = workflow.approve(self.root, "task")
+        approved = workflow.approve(self.root, "task", source="terminal")
         self.assertEqual(approved["phase"], "approved")
         self.assertFalse(approved["needs_verification"])
         self.assertEqual(workflow.root_from(spec.parent), self.root.resolve())
 
     def test_source_change_or_red_build_cannot_complete(self):
         self.open_task()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.app.write_text("fixed", encoding="utf-8")
         self.assertTrue(workflow.status(self.root)["needs_verification"])
         good = workflow.verify(self.root)
@@ -125,7 +126,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_openspec_task_progress_and_reapproval(self):
         spec = self.open_change()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.app.write_text("fixed", encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "unchecked tasks"):
             workflow.verify(self.root)
@@ -136,12 +137,12 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(workflow.status(self.root)["phase"], "clarify")
         with self.assertRaisesRegex(workflow.WorkflowError, "Approve the current"):
             workflow.verify(self.root)
-        self.assertEqual(workflow.approve(self.root, "task")["phase"], "approved")
+        self.assertEqual(workflow.approve(self.root, "task", source="terminal")["phase"], "approved")
         self.assertEqual(workflow.verify(self.root)["phase"], "verified")
 
     def test_config_and_untracked_content_bind_verification(self):
         self.open_task()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         new_source = self.root / "new.py"
         new_source.write_text("old", encoding="utf-8")
         verified = workflow.verify(self.root)
@@ -157,7 +158,7 @@ class WorkflowTests(unittest.TestCase):
     def test_completes_only_with_exact_manual_checks(self):
         self.set_checks("print('green')", ["Editor playtest", "HUD review"])
         self.open_task()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         current = workflow.verify(self.root)
         self.assertEqual(current["pending_manual"], ["Editor playtest", "HUD review"])
         with self.assertRaisesRegex(workflow.WorkflowError, "awaiting confirmation"):
@@ -171,12 +172,12 @@ class WorkflowTests(unittest.TestCase):
 
     def test_empty_config_and_mutating_build_fail(self):
         self.open_task()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         (self.root / workflow.CHECKS).write_text('{"commands":[]}', encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "at least one"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         self.set_checks("from pathlib import Path; Path('app.txt').write_text('generated')")
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         with self.assertRaisesRegex(workflow.WorkflowError, "changed during verification. Changed: app.txt"):
             workflow.verify(self.root)
         self.assertIsNone(workflow.status(self.root)["verification"])
@@ -188,7 +189,7 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(workflow.WorkflowError, "still active"):
             workflow.start(self.root, "other", "other.md")
         with self.assertRaisesRegex(workflow.WorkflowError, "outside the specification"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
 
     def test_cancellation_keeps_the_project_files(self):
         spec = self.open_task()
@@ -203,7 +204,7 @@ class WorkflowTests(unittest.TestCase):
         digest = workflow.pending_approval(self.root, "task")
         spec.write_text("Different requirements\n", encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "during confirmation"):
-            workflow.approve(self.root, "task", expected=digest)
+            workflow.approve(self.root, "task", expected=digest, source="terminal")
         self.assertEqual(workflow.status(self.root)["phase"], "clarify")
 
     def test_timeout_cannot_produce_a_green_receipt(self):
@@ -213,7 +214,7 @@ class WorkflowTests(unittest.TestCase):
         data["timeout_seconds"] = 1
         checks.write_text(json.dumps(data), encoding="utf-8")
         self.open_task()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         with self.assertRaisesRegex(workflow.WorkflowError, "timed out after 1"):
             workflow.verify(self.root)
         self.assertIsNone(workflow.status(self.root)["verification"])
@@ -228,7 +229,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_staged_changes_and_moves_stale_evidence(self):
         self.open_task()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.app.write_text("fixed", encoding="utf-8")
         self.git("add", "app.txt")
         workflow.verify(self.root)
@@ -242,13 +243,13 @@ class WorkflowTests(unittest.TestCase):
         self.git("add", spec.relative_to(self.root).as_posix())
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "specification")
-        self.assertEqual(workflow.approve(self.root, "task")["phase"], "approved")
+        self.assertEqual(workflow.approve(self.root, "task", source="terminal")["phase"], "approved")
         self.assertFalse(workflow.status(self.root)["needs_verification"])
 
     def test_ignored_spec_progress_still_invalidates_verification(self):
         (self.root / ".gitignore").write_text("openspec/\n", encoding="utf-8")
         spec = self.open_change()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         tasks = self.finish_plan(spec)
         self.assertEqual(workflow.verify(self.root)["phase"], "verified")
         tasks.write_text("- [ ] 1.1 Update startup routine\n", encoding="utf-8")
@@ -273,11 +274,11 @@ class WorkflowTests(unittest.TestCase):
         for phrase in ("TODO", "Missing specification file: design.md", "decision D1", "Unknown task IDs", "Tasks without"):
             self.assertIn(phrase, issues)
         with self.assertRaisesRegex(workflow.WorkflowError, "incomplete"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
 
     def test_traced_requirement_needs_implementation_and_successful_check_link_by_receipt(self):
         spec = self.open_change()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         self.app.write_text("changed", encoding="utf-8")
         verified = workflow.verify(self.root)
@@ -306,21 +307,21 @@ class WorkflowTests(unittest.TestCase):
         token = workflow.pending_approval(self.root, "task")
         self.set_checks("print('another policy')")
         with self.assertRaisesRegex(workflow.WorkflowError, "during confirmation"):
-            workflow.approve(self.root, "task", expected=token)
-        self.assertEqual(workflow.approve(self.root, "task")["phase"], "approved")
+            workflow.approve(self.root, "task", expected=token, source="terminal")
+        self.assertEqual(workflow.approve(self.root, "task", source="terminal")["phase"], "approved")
         self.assertTrue(spec.exists())
 
     def test_web_profile_requires_named_verification_checks(self):
         spec = self.open_change(check="test", profile="web")
         with self.assertRaisesRegex(workflow.WorkflowError, "required verification commands: build, smoke, test"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         config = self.root / workflow.CHECKS
         config.write_text(json.dumps({"commands": [
             {"id": name, "argv": [sys.executable, "-c", "print('passed')"]}
             for name in ("build", "test", "smoke")
         ]}), encoding="utf-8")
         self.assertTrue(workflow.validate(self.root)["valid"])
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         result = workflow.verify(self.root)
         self.assertEqual(set(result["verification"]["checks"]), {"build", "test", "smoke"})
@@ -333,7 +334,7 @@ class WorkflowTests(unittest.TestCase):
             {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
         ]}), encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "play-mode"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         config.write_text(json.dumps({"commands": [
             {"id": "compile", "argv": [sys.executable, "-c", "print('compile')"]},
             {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
@@ -349,7 +350,7 @@ class WorkflowTests(unittest.TestCase):
             {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
         ]}), encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "build"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
 
     def test_ai_tool_component_requires_integration_check(self):
         spec = self.open_change(profile="ai", components=("tool",))
@@ -358,14 +359,14 @@ class WorkflowTests(unittest.TestCase):
             {"id": "eval", "argv": [sys.executable, "-c", "print('eval')"]},
         ]}), encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "integration"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
 
     def test_new_standard_file_spec_requires_traceability_with_default_arguments(self):
         spec = self.root / "legacy.md"
         workflow.start(self.root, "standard", "legacy.md")
         spec.write_text("# Specification\n\nThe app SHALL open.\n", encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "OpenSpec directory"):
-            workflow.approve(self.root, "standard")
+            workflow.approve(self.root, "standard", source="terminal")
 
     def test_fast_track_is_low_risk_but_still_requires_verification(self):
         relative = "fast-track/task"
@@ -383,7 +384,7 @@ class WorkflowTests(unittest.TestCase):
                          "The app SHALL display updated text.\n\n#### Scenario: Open app\n"
                          "- **WHEN** the app starts\n- **THEN** it displays updated text\n"
                          "\n## Plan\n- [ ] 1.1 Update app text\n", encoding="utf-8")
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.app.write_text("fixed", encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "unchecked tasks"):
             workflow.verify(self.root)
@@ -396,7 +397,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_high_risk_requires_bound_reviews_and_human_acceptance(self):
         spec = self.open_change(risk="high", review=True)
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         self.app.write_text("changed", encoding="utf-8")
         verified = workflow.verify(self.root)
@@ -467,10 +468,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertIsNone(workflow.status(self.root)["baseline_check"])
         config.write_text(json.dumps({"commands": [{"id": "repro", "argv": original}]}), encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "Capture the 'repro' result"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         result = workflow.capture_baseline(self.root)
         self.assertEqual(result["baseline_check"]["exit_code"], 1)
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         self.app.write_text("fixed", encoding="utf-8")
         self.assertEqual(workflow.verify(self.root)["verification"]["checks"]["repro"]["exit_code"], 0)
@@ -481,13 +482,13 @@ class WorkflowTests(unittest.TestCase):
         argv = [sys.executable, "-c", "pass"]
         config.write_text(json.dumps({"commands": [{"id": "regression", "argv": argv}]}), encoding="utf-8")
         self.assertEqual(workflow.capture_baseline(self.root)["baseline_check"]["exit_code"], 0)
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(root)
         self.assertEqual(workflow.verify(self.root)["phase"], "verified")
         workflow.cancel(self.root, "task")
         config.write_text(json.dumps({"commands": [{"id": "regression", "argv": argv}]}), encoding="utf-8")
         workflow.start(self.root, "task", root.relative_to(self.root).as_posix(), kind="review")
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.app.write_text("product edit", encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "read-only review"):
             workflow.verify(self.root)
@@ -505,7 +506,7 @@ class WorkflowTests(unittest.TestCase):
         self.git("add", "app.txt")
         (self.root / "preexisting.txt").write_text("an already untracked file", encoding="utf-8")
         spec = self.open_change()
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         workflow.verify(self.root)
         for name in ("app.txt", "preexisting.txt"):
@@ -519,7 +520,7 @@ class WorkflowTests(unittest.TestCase):
     def test_maps_manual_acceptance_in_current_done_receipt(self):
         self.set_checks("print('green')", ("Editor playtest",))
         spec = self.open_change(manual=("Editor playtest",))
-        workflow.approve(self.root, "task")
+        workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         self.app.write_text("changed", encoding="utf-8")
         workflow.verify(self.root)
@@ -541,11 +542,11 @@ class WorkflowTests(unittest.TestCase):
         data["requirements"][0]["spec"] = "design.md"
         trace.write_text(json.dumps(data), encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "Remove specification deltas"):
-            workflow.approve(self.root, "task")
+            workflow.approve(self.root, "task", source="terminal")
         delta.unlink()
         token, task, path = workflow.pending_approval(self.root, "task", with_context=True)
         self.assertEqual((task, path), ("task", spec.relative_to(self.root).as_posix()))
-        self.assertEqual(workflow.approve(self.root, "task", expected=token)["phase"], "approved")
+        self.assertEqual(workflow.approve(self.root, "task", expected=token, source="terminal")["phase"], "approved")
 
     def test_relative_root_retains_repository_path_resolution(self):
         import os
@@ -556,7 +557,7 @@ class WorkflowTests(unittest.TestCase):
             root = Path(".")
             self.start_existing_legacy(root, "spec.md")
             Path("spec.md").write_text("The app should open.", encoding="utf-8")
-            workflow.approve(root, "task")
+            workflow.approve(root, "task", source="terminal")
             self.assertEqual(workflow.verify(root)["phase"], "verified")
         finally:
             os.chdir(previous)

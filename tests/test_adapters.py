@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import json
 import os
 import subprocess

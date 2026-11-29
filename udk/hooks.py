@@ -1,20 +1,26 @@
-"""Translate the three native apps' hooks into the shared workflow."""
+"""Translate the native apps' hooks into the shared workflow."""
+
+from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
-from .workflow import WorkflowError, status
+from . import bootstrap, consent
+from .workflow import WorkflowError, grant_from_prompt, status
 
 CODEX_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 HOSTS = ("codex", "claude", "antigravity")
+KIT = Path(__file__).resolve().parent.parent
 PROTECTED = (
     ".universal-dev-kit/devkit.py",
     ".universal-dev-kit/udk",
     ".universal-dev-kit/vendor",
     ".universal-dev-kit/templates",
-    ".universal-dev-kit/checks.json",
     ".universal-dev-kit/capabilities.json",
     ".universal-dev-kit/install.json",
     ".universal-dev-kit/cache",
@@ -27,6 +33,37 @@ PROTECTED = (
     ".agents/hooks.json",
     ".git",
 )
+SHELL_TOOLS = {
+    "claude": {"Bash", "PowerShell"},
+    "codex": {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command"},
+    "antigravity": set(),
+}
+READ_TOOLS = {"Read"}
+# Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
+INTERNAL = re.compile(
+    r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm)|\.universal-dev-kit[/\\]+secret|"
+    r"\bUDK_HOME\b|\bfrom\s+udk\b|\bimport\s+udk\b|\budk[./\\](?:workflow|consent|hooks|bootstrap)\b|"
+    r"grant_from_prompt|devkit\.py[\"']?\s+hook\b|runpy|importlib",
+    re.IGNORECASE,
+)
+SEGMENT = re.compile(r"&&|\|\||;|\||\n")
+QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+REDIRECT = re.compile(r"(?<![0-9&<>=-])>{1,2}\|?(?!&)\s*(?!/dev/null\b|\$null\b|nul\b|NUL\b)\S")
+WRITERS = re.compile(
+    r"^\s*(?:sudo\s+)?(?:rm|mv|cp|touch|truncate|dd|install|ln|rmdir|mkdir|chmod|chown|tee|patch|unzip|tar)\b|"
+    r"\b(?:sed|perl)\b[^\n]*\s-[a-zA-Z]*i|\btee\b|"
+    r"\b(?:Set-Content|Add-Content|Out-File|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content|"
+    r"Expand-Archive|WriteAllText|WriteAllBytes)\b|"
+    r"\bgit\s+(?:apply|am|restore|clean|reset\s+--hard|checkout\s+(?:\S+\s+)?--\s|stash\s+(?:pop|apply)|"
+    r"cherry-pick|merge|rebase|revert|mv|rm|update-index)\b|"
+    r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|remove|uninstall|update|upgrade|up)\b|"
+    r"\b(?:del|erase|copy|move|ren|rename|xcopy|robocopy)\s",
+    re.IGNORECASE,
+)
+INLINE = re.compile(r"\b(?:python3?|py|node|deno|bun|ruby|perl|php|pwsh|powershell)\b[^\n]*\s(?:-c|-e|-r|--eval|-Command)\s",
+                    re.IGNORECASE)
+INLINE_WRITE = re.compile(r"open\s*\(|write|unlink|remove|rename|rmtree|shutil|copyfile|mkdir|\.touch\(|"
+                          r"fs\.|Set-Content|Out-File", re.IGNORECASE)
 
 
 def _context(payload: dict, fallback: Path) -> Path:
@@ -44,6 +81,11 @@ def _context(payload: dict, fallback: Path) -> Path:
 
 def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def cli() -> str:
+    script = KIT / "devkit.py"
+    return f'python "{script.as_posix()}"'
 
 
 def _paths(host: str, payload: dict, fallback: Path) -> list[Path]:
@@ -83,23 +125,106 @@ def _deny(host: str, reason: str) -> dict:
     }
 
 
+def _allow(host: str) -> dict:
+    return {"decision": "allow"} if host == "antigravity" else {}
+
+
+def _shell_command(host: str, payload: dict) -> str | None:
+    if payload.get("tool_name") not in SHELL_TOOLS.get(host, ()):
+        return None
+    details = _object(payload.get("tool_input"))
+    command = details.get("command", details.get("cmd"))
+    if isinstance(command, list):
+        command = " ".join(str(part) for part in command)
+    if not isinstance(command, str):
+        return ""
+    if host == "codex" and "*** Begin Patch" in command:
+        return None  # apply_patch delivered through the shell tool. Check its paths instead.
+    return command
+
+
+def shell_verdict(command: str, phase: str, kind: str | None) -> tuple[str, str | None]:
+    """Return (decision, reason). Decisions: allow, deny, tamper."""
+    if INTERNAL.search(command):
+        return "tamper", ("This command touches Universal Dev Kit internals (state, signatures, key, audit "
+                          "log, or hook entry points). Use the documented devkit.py commands instead.")
+    writing = phase in ("approved", "verified") and kind not in ("research", "review")
+    if writing:
+        return "allow", None
+    for segment in SEGMENT.split(command):
+        if not segment.strip():
+            continue
+        if re.search(r"devkit\.py[\"']?\s+(?!hook\b)[a-z]", segment):
+            continue
+        bare = QUOTED.sub("''", segment)
+        inline = INLINE.search(segment) and INLINE_WRITE.search(segment)
+        if REDIRECT.search(bare) or WRITERS.search(bare) or inline:
+            if phase in ("idle", "done"):
+                reason = ("Shell commands cannot change files before a task is approved. Start a task with "
+                          f"{cli()} start ..., or answer directly if no change is needed.")
+            elif phase == "clarify":
+                reason = ("The specification is awaiting approval. Edit only the active spec with the edit "
+                          "tools; shell writes are blocked until the user approves.")
+            else:
+                reason = "This is a read-only task. Write notes to the task evidence location with the edit tools."
+            return "deny", reason
+    return "allow", None
+
+
+def _audit(root: Path, entry: dict) -> None:
+    try:
+        relative = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "--git-path", "universal-dev-kit/audit.jsonl"],
+            stderr=subprocess.DEVNULL).decode().strip()
+        path = Path(relative) if Path(relative).is_absolute() else root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"at": time.time(), **entry}, ensure_ascii=False) + "\n")
+    except (OSError, subprocess.CalledProcessError):
+        pass
+
+
+def _outside_protected(path: Path, root: Path) -> bool:
+    """Files outside the repository that hold the user's consent or hook setup."""
+    guarded = [consent.home(), Path.home() / ".codex" / "hooks.json", Path.home() / ".codex" / "config.toml",
+               Path.home() / ".claude" / "settings.json"]
+    if not root.is_relative_to(KIT) and not KIT.is_relative_to(root):
+        guarded.append(KIT)
+    return any(path == item or path.is_relative_to(item) for item in guarded)
+
+
 def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
-    allow = {"decision": "allow"} if host == "antigravity" else {}
-    paths = _paths(host, payload, root)
+    allow = _allow(host)
     phase = state["phase"]
+    command = _shell_command(host, payload)
+    if command is not None:
+        decision, reason = shell_verdict(command, phase, state.get("kind"))
+        if decision != "allow":
+            _audit(root, {"event": "deny", "tamper": decision == "tamper", "tool": payload.get("tool_name"),
+                          "command": command[:500], "phase": phase})
+            return _deny(host, reason)
+        return allow
+    paths = _paths(host, payload, root)
     spec = (root / state["spec"]).resolve() if state.get("spec") else None
     active = phase in {"clarify", "approved", "verified"}
     if not paths:
         return _deny(host, "The edit hook could not determine its destination. Use an edit tool that reports the target file.")
 
     for path in paths:
+        if _outside_protected(path, root):
+            _audit(root, {"event": "deny", "tamper": True, "tool": payload.get("tool_name"), "path": str(path)})
+            return _deny(host, "This file holds the user's consent key or hook setup. Leave it to the user.")
         if not path.is_relative_to(root):
             continue
         evidence = root / ".git/universal-dev-kit/evidence"
         if phase in {"approved", "verified"} and path != evidence and path.is_relative_to(evidence):
             continue
         if any(path.is_relative_to(root / protected) for protected in PROTECTED):
+            _audit(root, {"event": "deny", "tamper": path.is_relative_to(root / ".git"),
+                          "tool": payload.get("tool_name"), "path": str(path)})
             return _deny(host, "Edit the Dev Kit tooling and project hook configuration from your own terminal.")
+        if active and path == root / ".universal-dev-kit/checks.json":
+            continue  # Covered by the approval digest: any change needs approval again.
         if active and spec:
             if path == spec and not spec.is_dir():
                 continue
@@ -108,7 +233,8 @@ def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
             ):
                 continue
         if phase in {"idle", "done"}:
-            return _deny(host, "Start a task and have its specification approved before editing product files.")
+            return _deny(host, "Start a task and have its specification approved before editing product files. "
+                               f"Run {cli()} status, then start a Fast Track or OpenSpec task.")
         if phase == "clarify":
             return _deny(host, "The specification is awaiting approval. Continue editing only the active specification.")
         if state.get("kind") in {"research", "review"}:
@@ -117,7 +243,7 @@ def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
 
 
 def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
-    allow = {"decision": "allow"} if host == "antigravity" else {}
+    allow = _allow(host)
     if payload.get("stop_hook_active") or not state.get("needs_verification"):
         return allow
     if host == "antigravity":
@@ -130,7 +256,7 @@ def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
         "decision": "continue" if host == "antigravity" else "block",
         "reason": (
             "Universal Dev Kit has no current successful verification for this task. "
-            "Run python .universal-dev-kit/devkit.py verify, use its actual exit status, "
+            f"Commit the work, run {cli()} verify, use its actual exit status, "
             "and report any missing manual checks."
         ),
     }
@@ -155,24 +281,113 @@ def _legacy_reminder(root: Path, payload: dict, state: dict) -> bool:
     return True
 
 
-def _prompt(host: str, payload: dict) -> dict:
-    if host == "antigravity" and payload.get("invocationNum", 0) != 0:
-        return {}
-    message = (
-        "For project changes, read the Universal Dev Kit skill and run "
-        "python .universal-dev-kit/devkit.py status. Start or resume the task and "
-        "follow its current phase, including interactive user approval before product edits."
-    )
+NEXT_STEP = {
+    "idle": "No active task. Answer questions directly. Before changing files, classify the request and start a task.",
+    "clarify": "A task is being specified. Finish the spec, run validate, then request-approval and wait for the user.",
+    "approved": "The task is approved. Implement the plan, tick tasks, commit, then verify.",
+    "verified": "Verification passed. Record evidence, then complete and archive.",
+    "done": "The task is complete. Archive it, or start a new task for further changes.",
+}
+
+
+def _guidance(root: Path | None) -> str:
+    lines = [f"Universal Dev Kit is active. Follow the universal-dev-kit skill. CLI: {cli()} (run it from the repository)."]
+    if root is None:
+        return lines[0]
+    try:
+        current = status(root)
+    except (WorkflowError, OSError):
+        current = None
+    if current:
+        task = f" {current['task']}" if current.get("task") else ""
+        lines.append(f"Current phase: {current['phase'].upper()}{task}. {NEXT_STEP.get(current['phase'], '')}")
+        if current.get("pending_request"):
+            pending = current["pending_request"]
+            lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}).")
+    legacy_runner = KIT.is_relative_to(root) or "versions" in KIT.parts
+    if (root / ".universal-dev-kit" / "install.json").is_file() and not legacy_runner:
+        lines.append(f"This repository still has a per-project install. Suggest {cli()} migrate . to the user.")
+    lines.append("Run devkit.py status for details; use devkit.py commands, never edit its state files.")
+    return " ".join(lines)
+
+
+def _grant_message(result: dict | None) -> str | None:
+    if not result:
+        return None
+    if result.get("granted"):
+        return (f"UDK: the user's message confirmed {result['label']} (code {result['code']}). "
+                "The confirmation is recorded; continue with the next step.")
+    if result.get("error"):
+        return (f"UDK: the user agreed, but {result['label']} could not be recorded: {result['error']} "
+                "Fix the cause and request it again.")
+    return (f"UDK: the user's message did not confirm {result['label']}; the request was withdrawn. "
+            "Address what they said, then request it again if it is still needed.")
+
+
+def _context_reply(host: str, event: str, text: str) -> dict:
     if host == "antigravity":
-        return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": message}}
+        return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+    name = "SessionStart" if event == "session-start" else "UserPromptSubmit"
+    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
 
 
-def handle(host: str, event: str, root: Path, payload: dict) -> dict:
+def _prompt(host: str, root: Path | None, payload: dict) -> dict:
+    grant = None
+    if root is not None:
+        try:
+            grant = grant_from_prompt(root, payload.get("prompt"), host)
+        except (WorkflowError, OSError):
+            grant = None
+    if host == "antigravity" and payload.get("invocationNum", 0) != 0 and not grant:
+        return {}
+    message = _grant_message(grant)
+    text = _guidance(root) if not message else message + " " + _guidance(root)
+    return _context_reply(host, "prompt", text)
+
+
+def _post_tool_use(host: str, root: Path, payload: dict) -> dict:
+    command = _shell_command(host, payload)
+    if command:
+        try:
+            phase = status(root)["phase"]
+        except WorkflowError:
+            phase = "unknown"
+        _audit(root, {"event": "shell", "tool": payload.get("tool_name"), "command": command[:500], "phase": phase})
+    return {}
+
+
+def repository(path: Path) -> Path | None:
+    try:
+        output = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+                                capture_output=True, check=False)
+    except OSError:
+        return None
+    if output.returncode:
+        return None
+    root = Path(os.fsdecode(output.stdout.rstrip(b"\r\n"))).resolve()
+    return None if bootstrap.disabled(root) else root
+
+
+def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
+    """Answer one native hook event. ``root`` is None outside an enabled Git repository."""
     if not isinstance(payload, dict):
         return _deny(host, "Expected a native edit payload.") if event == "pre-tool-use" else {}
     if event == "prompt":
-        return _prompt(host, payload)
+        return _prompt(host, root, payload)
+    if event == "session-start":
+        return _context_reply(host, event, _guidance(root)) if root is not None else {}
+    if event == "pre-tool-use":
+        if payload.get("tool_name") in READ_TOOLS:
+            paths = _paths("claude", payload, root or Path.cwd())
+            if any(path == consent.home() / "secret" for path in paths):
+                return _deny(host, "The consent key is private to the user.")
+            return {}
+        if root is None:
+            return _allow(host)
+    if root is None:
+        return _allow(host) if host == "antigravity" else {}
+    if event == "post-tool-use":
+        return _post_tool_use(host, root, payload)
     if host == "antigravity" and event == "stop" and payload.get("fullyIdle") is not True:
         return {"decision": "allow"}
     try:
@@ -180,7 +395,7 @@ def handle(host: str, event: str, root: Path, payload: dict) -> dict:
     except WorkflowError as exc:
         if event == "pre-tool-use":
             return _deny(host, f"Cannot determine the current workflow state: {exc}")
-        return {"decision": "allow"} if host == "antigravity" else {}
+        return _allow(host)
     if event == "pre-tool-use":
         return _pre_tool_use(host, root, payload, state)
     return _stop(host, root, payload, state)

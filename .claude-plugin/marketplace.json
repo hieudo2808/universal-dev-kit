@@ -1,0 +1,13 @@
+{
+  "name": "universal-dev-kit",
+  "description": "Universal Dev Kit marketplace",
+  "owner": {"name": "Universal Dev Kit maintainers"},
+  "plugins": [
+    {
+      "name": "universal-dev-kit",
+      "description": "Spec-first workflow for every change in a Git repository: classify, specify, approve in chat, implement, verify, archive.",
+      "version": "2.0.0",
+      "source": "./"
+    }
+  ]
+}

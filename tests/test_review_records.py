@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import json
 from pathlib import Path
 import subprocess
@@ -59,7 +60,7 @@ class ReviewRecordTests(unittest.TestCase):
 
     def verify(self, *, risk="normal"):
         change = self.open_change(risk=risk)
-        workflow.approve(self.root, "review-record")
+        workflow.approve(self.root, "review-record", source="terminal")
         (self.root / "app.txt").write_text("changed", encoding="utf-8")
         workflow.verify(self.root)
         workflow.record_evidence(self.root, "R1", implementation=("app.txt",), checks=("check-1",))

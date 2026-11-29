@@ -56,11 +56,16 @@ def scaffold_fast_track(root: Path, task: str, relative: str) -> None:
             "#### Scenario: Expected behavior\n- **WHEN** TODO\n- **THEN** TODO\n\n"
             "## Plan\n- [ ] 1.1 TODO: describe the implementation step\n",
             encoding="utf-8")
+        try:
+            configured = json.loads((root / policy.CHECKS).read_text(encoding="utf-8-sig")).get("commands", [])
+            first = [entry["id"] if isinstance(entry, dict) else "check-1" for entry in configured][:1]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            first = []
         (stage / policy.TRACE).write_text(json.dumps({
             "requirements": [{
                 "id": "R1", "spec": "change.md",
                 "heading": "### Requirement: Small change", "tasks": ["1.1"],
-                "checks": ["check-1"], "manual": [], "review": False,
+                "checks": first or ["check-1"], "manual": [], "review": False,
             }],
             "decisions": [],
         }, indent=2) + "\n", encoding="utf-8")

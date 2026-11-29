@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import subprocess
 import tempfile
 import unittest
@@ -21,7 +22,7 @@ class HookTests(unittest.TestCase):
     def test_codex_patch_reports_all_paths_including_moves_and_crlf(self):
         for newline in ("\n", "\r\n"):
             patch = newline.join(("*** Begin Patch", "*** Update File: ordinary.txt",
-                                  "*** Move to: .universal-dev-kit/checks.json", "*** End Patch"))
+                                  "*** Move to: .universal-dev-kit/capabilities.json", "*** End Patch"))
             self.assert_decision("codex", {"tool_input": {"command": patch}}, "deny")
         self.assert_decision("codex", {"tool_input": {"patch": "*** Add File: ordinary.txt\n"}}, "allow")
         self.assert_decision("codex", {"tool_input": {"file_path": ".universal-dev-kit/capabilities.json"}}, "deny")
@@ -38,7 +39,7 @@ class HookTests(unittest.TestCase):
             with self.subTest(host=host, payload=payload):
                 self.assert_decision(host, payload, "deny", phase="verified")
         self.assert_decision("antigravity", {"toolCall": {"args": {
-            "Path": ".universal-dev-kit/checks.json", "TargetFile": "ordinary.txt",
+            "Path": ".universal-dev-kit/capabilities.json", "TargetFile": "ordinary.txt",
         }}}, "deny")
 
     def test_clarify_supports_prospective_custom_spec_and_open_spec_trace(self):

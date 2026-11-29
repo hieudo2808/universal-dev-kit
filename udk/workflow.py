@@ -11,10 +11,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import sys
 from uuid import uuid4
 
-from . import policy
+from . import consent, policy
 
 
 CHECKS = policy.CHECKS
@@ -275,18 +276,23 @@ def _describe(root: Path, state: dict | None) -> dict:
                 "message": "Awaiting approval of the specification.", "verification": None,
                 "pending_manual": [], "needs_verification": False, "pending_evidence": [],
                 "legacy_spec": spec.is_file(),
-                "fast_track": bool(state.get("fast_track")), "baseline_check": state.get("baseline_check")}
+                "fast_track": bool(state.get("fast_track")), "baseline_check": state.get("baseline_check"),
+                "approval_source": None, "pending_request": _public_pending(state)}
     if result is not None:
         response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False,
                                     "id": result.get("id"), "spec": result.get("spec"),
                                     "checks": result.get("checks", {}),
                                     "log_directory": result.get("log_directory")}
-    if actual is None or actual != approved:
+    signed = actual is not None and actual == approved and consent.valid(state.get("approval"), digest=actual)
+    if not signed:
         if actual is None:
             response["message"] = "Write the specification before requesting approval."
+        elif approved is not None and actual == approved:
+            response["message"] = "The approval record is missing or was not signed by this user. Request approval again."
         elif approved is not None:
             response["message"] = "The specification or check policy changed. Review it and approve it again."
         return response
+    response["approval_source"] = state["approval"].get("source")
 
     response.update(phase="approved", message=state.get("verification_error", "Approved. Run verification."))
     if result is None:
@@ -315,6 +321,28 @@ def _describe(root: Path, state: dict | None) -> dict:
         response.update(phase="done", message="Task complete with current verification.", pending_manual=[],
                         accepted_manual=completion["manual"], accepted_manual_by_requirement=mapped)
     return response
+
+
+def tamper_events(root: Path) -> list[dict]:
+    """Blocked attempts to touch UDK internals since the active task started."""
+    state = _read_state(_state_path(root))
+    if not state:
+        return []
+    audit = _state_path(root).parent / "audit.jsonl"
+    events = []
+    try:
+        lines = audit.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            events.append({"command": "unreadable audit entry", "at": 0})
+            continue
+        if isinstance(event, dict) and event.get("tamper") and event.get("at", 0) >= state.get("started_at", 0):
+            events.append(event)
+    return events
 
 
 def status(root: Path) -> dict:
@@ -371,7 +399,7 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
         state = {"schema": 1, "task": task, "spec": relative, "task_instance": uuid4().hex, **settings,
                  "baseline": baseline["snapshot"], "baseline_commit": baseline["commit"],
                  "baseline_files": fingerprints,
-                 "fast_track": bool(fast_track)}
+                 "fast_track": bool(fast_track), "started_at": time.time()}
         _write_state(path, state)
         return _describe(root, state)
 
@@ -402,27 +430,125 @@ def _require_approval_baseline(root: Path, state: dict) -> None:
         raise WorkflowError("The worktree changed outside the specification and checks policy before approval. Restore the baseline first.")
 
 
-def approve(root: Path, task: str, *, expected: str | None = None) -> dict:
-    """Approve the exact spec, task dimensions and verification configuration."""
+def approve(root: Path, task: str, *, expected: str | None = None, source: str | None = None,
+            detail: str | None = None) -> dict:
+    """Approve the exact spec, task dimensions and verification configuration.
+
+    ``source`` records who approved: ``chat`` (the host's prompt hook saw the user's
+    reply), ``terminal`` (an interactive confirmation), or ``self`` (an agent's
+    Fast Track self-approval, limited in scope at verification time).
+    """
+    if source not in consent.SOURCES:
+        raise WorkflowError("Approval needs a source: chat, terminal, or self.")
     path = _state_path(root)
     with _lock(path):
         state = _require_state(path)
         if state["task"] != task:
             raise WorkflowError(f"Active task is {state['task']}, not {task}.")
+        if source == "self" and not _self_approvable(state):
+            raise WorkflowError("Only low-risk Fast Track feature, bugfix, and refactor tasks can be self-approved. "
+                                "Use request-approval and wait for the user's reply.")
         if expected is not None and _digest(_spec_path(root, state["spec"]), state, _config(root)) != expected:
             raise WorkflowError("The specification or check policy changed during confirmation. Review it and try again.")
         actual = _approval_digest(root, state)
         if expected is not None and actual != expected:
             raise WorkflowError("The specification or check policy changed during confirmation. Review it and try again.")
         prior = state.get("approved")
-        if prior == actual:
+        if prior == actual and consent.valid(state.get("approval"), digest=actual):
             return _describe(root, state)
         _require_approval_baseline(root, state)
         state["approved"] = actual
-        for key in ("verification", "evidence", "complete", "verification_error"):
+        state["approval"] = consent.sign({"digest": actual, "source": source, "detail": detail or "",
+                                          "at": consent.now()})
+        for key in ("verification", "evidence", "complete", "verification_error", "pending"):
             state.pop(key, None)
         _write_state(path, state)
         return _describe(root, state)
+
+
+def _self_approvable(state: dict) -> bool:
+    return (bool(state.get("fast_track")) and state.get("risk") == "low" and
+            state.get("kind", "feature") in ("feature", "bugfix", "refactor"))
+
+
+def _public_pending(state: dict) -> dict | None:
+    pending = state.get("pending")
+    if not isinstance(pending, dict):
+        return None
+    return {key: pending.get(key) for key in ("kind", "code", "label")}
+
+
+def request_approval(root: Path, task: str) -> dict:
+    """Record the exact package the user is about to approve in chat."""
+    path = _state_path(root)
+    with _lock(path):
+        state = _require_state(path)
+        if state["task"] != task:
+            raise WorkflowError(f"Active task is {state['task']}, not {task}.")
+        digest = _approval_digest(root, state)
+        _require_approval_baseline(root, state)
+        if state.get("approved") == digest and consent.valid(state.get("approval"), digest=digest):
+            return _describe(root, state)
+        state["pending"] = {"kind": "approve", "token": digest, "code": consent.code(digest),
+                            "label": f"approval of {state['spec']} and its verification policy",
+                            "at": consent.now()}
+        _write_state(path, state)
+        return _describe(root, state)
+
+
+def request_confirmation(root: Path, token: str, label: str) -> dict:
+    """Ask the user to confirm an exact record (manual checks, human review) in chat."""
+    path = _state_path(root)
+    with _lock(path):
+        state = _require_state(path)
+        state["pending"] = {"kind": "confirm", "token": token, "code": consent.code(token),
+                            "label": label, "at": consent.now()}
+        _write_state(path, state)
+        return _describe(root, state)
+
+
+def confirmed(root: Path, token: str) -> bool:
+    state = _read_state(_state_path(root)) or {}
+    return any(consent.valid(record, token=token) for record in state.get("confirmations", []))
+
+
+def _drop_pending(path: Path) -> None:
+    with _lock(path):
+        state = _require_state(path)
+        state.pop("pending", None)
+        _write_state(path, state)
+
+
+def grant_from_prompt(root: Path, prompt: object, host: str) -> dict | None:
+    """Apply the user's next message to a pending request. Called only by the prompt hook."""
+    path = _state_path(root)
+    state = _read_state(path)
+    if not state or not isinstance(state.get("pending"), dict):
+        return None
+    pending = state["pending"]
+    agreed = consent.affirmative(prompt)
+    result = {"granted": False, "label": pending.get("label"), "code": pending.get("code"),
+              "kind": pending.get("kind")}
+    detail = f"{host}:{hashlib.sha256(str(prompt).encode('utf-8')).hexdigest()[:16]}"
+    if not agreed:
+        _drop_pending(path)
+        return result
+    if pending.get("kind") == "approve":
+        try:
+            approve(root, state["task"], expected=pending.get("token"), source="chat", detail=detail)
+        except WorkflowError as error:
+            _drop_pending(path)
+            return {**result, "error": str(error)}
+        return {**result, "granted": True}
+    with _lock(path):
+        state = _require_state(path)
+        state.pop("pending", None)
+        records = [record for record in state.get("confirmations", []) if isinstance(record, dict)][-20:]
+        records.append(consent.sign({"token": pending.get("token"), "source": "chat", "detail": detail,
+                                     "at": consent.now()}))
+        state["confirmations"] = records
+        _write_state(path, state)
+    return {**result, "granted": True}
 
 
 def cancel(root: Path, task: str) -> dict:
@@ -520,6 +646,8 @@ def verify(root: Path, *, log_output=None) -> dict:
                 raise WorkflowError(f"Complete the unchecked tasks before verifying: {', '.join(unchecked)}.")
             if assessed["kind"] in ("research", "review") and _baseline(root, state)["snapshot"] != state["baseline"]:
                 raise WorkflowError(f"The product changed during this read-only {assessed['kind']} task.")
+            if (state.get("approval") or {}).get("source") == "self":
+                _require_fast_track_scope(root, state, config)
             checked = assessed["checks"]
             id_ = uuid4().hex
             log_directory = path.parent / "checks" / id_
@@ -552,6 +680,70 @@ def verify(root: Path, *, log_output=None) -> dict:
                                  "checks": checks, "log_directory": str(log_directory)}
         _write_state(path, state)
         return _describe(root, state)
+
+
+FAST_TRACK_LINES = 30
+SENSITIVE_PATHS = (
+    r"(^|/)migrations?/", r"(^|/)(auth|security|secrets?|credentials?)(/|[._-])", r"(^|/)\.env",
+    r"^\.github/workflows/", r"(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Cargo\.lock)$",
+    r"(^|/)(openapi|swagger)[^/]*\.(ya?ml|json)$", r"\.(proto|graphql|sql)$",
+)
+
+
+def fast_track_changes(root: Path, state: dict) -> dict:
+    """Count product lines changed since the task started, outside the spec and checks."""
+    spec = state["spec"]
+    excluded = [f":(top,exclude,literal){spec}", f":(top,exclude,literal){CHECKS.as_posix()}"]
+    baseline = state.get("baseline_commit")
+    numstat = ["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"]
+    raw = _git(root, *numstat, baseline, "--", ".", *excluded) if baseline else (
+        _git(root, *numstat, "--cached", "--", ".", *excluded) + _git(root, *numstat, "--", ".", *excluded))
+    files: dict[str, int | None] = {}
+    for entry in raw.split(b"\0"):
+        if not entry.strip():
+            continue
+        added, removed, name = entry.split(b"\t", 2)
+        count = None if added == b"-" or removed == b"-" else int(added) + int(removed)
+        files[os.fsdecode(name)] = count
+    untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", *excluded)
+    for name in untracked.split(b"\0"):
+        if not name:
+            continue
+        path = root / os.fsdecode(name)
+        try:
+            content = path.read_bytes()
+            files[os.fsdecode(name)] = None if b"\0" in content else len(content.splitlines())
+        except OSError:
+            files[os.fsdecode(name)] = None
+    starting = state.get("baseline_files", {})
+    files = {name: count for name, count in files.items()
+             if starting.get(name) is None or starting.get(name) != _worktree_file(root / name)}
+    return files
+
+
+def _require_fast_track_scope(root: Path, state: dict, config: bytes | None) -> None:
+    try:
+        settings = json.loads(config or b"{}").get("fast_track", {})
+    except ValueError:
+        settings = {}
+    settings = settings if isinstance(settings, dict) else {}
+    limit = settings.get("max_lines", FAST_TRACK_LINES)
+    limit = limit if type(limit) is int and limit > 0 else FAST_TRACK_LINES
+    patterns = [*SENSITIVE_PATHS, *(item for item in settings.get("sensitive", []) if isinstance(item, str))]
+    files = fast_track_changes(root, state)
+    problems = []
+    total = sum(count or 0 for count in files.values())
+    if any(count is None for count in files.values()):
+        problems.append("binary or unreadable files changed")
+    if total > limit:
+        problems.append(f"{total} changed lines exceed the self-approval limit of {limit}")
+    sensitive = sorted(name for name in files if any(re.search(pattern, name.replace("\\", "/"), re.IGNORECASE)
+                                                     for pattern in patterns))
+    if sensitive:
+        problems.append(f"sensitive paths changed: {', '.join(sensitive)}")
+    if problems:
+        raise WorkflowError("This change is outside the Fast Track self-approval scope (" + "; ".join(problems) +
+                            "). Run request-approval and wait for the user's reply in chat.")
 
 
 def _changed_implementation(root: Path, state: dict) -> set[str]:

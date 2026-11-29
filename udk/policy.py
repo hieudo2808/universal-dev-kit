@@ -60,6 +60,7 @@ PLACEHOLDER = re.compile(
 COMMENT = re.compile(r"<!--(.*?)-->", re.DOTALL)
 FENCED = re.compile(r"^[ \t]*(?:\x60{3,}|~{3,})[^\n]*\n.*?^[ \t]*(?:\x60{3,}|~{3,})[ \t]*$", re.MULTILINE | re.DOTALL)
 REQUIREMENT = re.compile(r"^### Requirement:[ \t]+(.+)$", re.MULTILINE)
+DELTA_SECTIONS = ("ADDED Requirements", "MODIFIED Requirements", "REMOVED Requirements")
 PROPOSAL_SECTIONS = ("Why", "What Changes", "Impact")
 DESIGN_SECTIONS = ("Context", "Goals / Non-Goals", "Decisions", "Risks / Trade-offs")
 
@@ -303,7 +304,14 @@ def _declared_requirements(draft: Path, issues: list[str], *, design: str | None
             if not re.search(r"\w", scenarios[0]):
                 issues.append(f"Describe {name} in {label}.")
             category = re.findall(r"^## ([^\n]+)$", text[:match.start()], re.MULTILINE)
-            if category and category[-1].strip() == "REMOVED Requirements":
+            section = category[-1].strip() if category else ""
+            if design is None and section not in DELTA_SECTIONS:
+                issues.append(f"Put {name} under '## ADDED Requirements', '## MODIFIED Requirements', or "
+                              f"'## REMOVED Requirements' in {label}.")
+            if design is None and section in ("ADDED Requirements", "MODIFIED Requirements") and \
+                    not re.search(r"\b(?:SHALL|MUST)\b", scenarios[0]):
+                issues.append(f"State {name} with SHALL or MUST in {label}.")
+            if section == "REMOVED Requirements":
                 if not re.search(r"(?im)\bReason\*{0,2}\s*:\s*\*{0,2}\s*\S", body):
                     issues.append(f"Document the reason for removing {name} in {label}.")
                 if not re.search(r"(?im)\bMigration\*{0,2}\s*:\s*\*{0,2}\s*\S", body):

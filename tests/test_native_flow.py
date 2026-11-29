@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import json
 import os
 from pathlib import Path
@@ -104,15 +105,16 @@ class NativeFlowTests(unittest.TestCase):
         self.assert_edit(f"{draft}/.openspec.yaml", True)
         self.assert_edit(f"{draft}/payload.cs", False)
         self.assert_edit("app.txt", False)
-        self.assert_edit(".universal-dev-kit/checks.json", False)
+        self.assert_edit(".universal-dev-kit/checks.json", True)  # Covered by the approval digest.
         starter = self.run_kit("validate", "--json", check=False, installed=True)
         self.assertNotEqual(starter.returncode, 0)
         self.assertTrue(json.loads(starter.stdout)["issues"])
         fill_draft(self.root / draft)
         self.run_kit("validate", installed=True)
-        denied = self.run_kit("approve", "demo", check=False, installed=True, data="demo\n")
-        self.assertIn("interactively", denied.stderr)
-        approved = workflow.approve(self.root, "demo")  # Simulate the human console transition.
+        pending = self.run_kit("approve", "demo", check=False, installed=True, data="demo\n")
+        self.assertEqual(pending.returncode, 3, pending.stderr)  # Non-interactive: ask in chat instead.
+        self.assertIn("approve it in chat", pending.stdout)
+        approved = workflow.approve(self.root, "demo", source="terminal")  # Simulate the human console transition.
         self.assertEqual(approved["phase"], "approved", approved)
         state = json.loads(self.run_kit("status", "--json", installed=True).stdout)
         self.assertEqual(state["phase"], "approved", state)
@@ -152,7 +154,7 @@ class NativeFlowTests(unittest.TestCase):
             with self.subTest(host=host):
                 reply = self.host_command(host, event, {"cwd": str(self.root), "invocationNum": 0})
                 self.assertIn("Universal Dev Kit", json.dumps(reply))
-        self.assertEqual(len(self.run_kit("source-check", installed=True).stdout.splitlines()), 9)
+        self.assertEqual(len(self.run_kit("source-check", installed=True).stdout.splitlines()), 6)
         if shutil.which("node"):
             result = json.loads(self.run_kit("search", "grilling requirement decisions", "--stage", "clarify",
                                              installed=True).stdout)
