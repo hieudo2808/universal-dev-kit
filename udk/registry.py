@@ -34,7 +34,7 @@ PLUGIN_MANIFESTS = {
 }
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "dist", "test", "tests", "fixtures"}
 CLI_TOOLS = (
-    "agy", "antigravity", "claude", "codex", "dotnet", "gemini", "git", "gsd", "node",
+    "agy", "antigravity", "claude", "codex", "dotnet", "gemini", "git", "node",
     "openspec", "pnpm", "python", "python3", "skillrouter", "specify", "unity", "uv",
 )
 MAX_FILE = 2 * 1024 * 1024
@@ -50,14 +50,15 @@ PROFILE_DEFAULTS = {
 }
 BUNDLED_GUIDES = {
     "superpowers": {
-        "receiving-code-review", "requesting-code-review", "systematic-debugging", "test-driven-development",
-        "verification-before-completion",
+        "brainstorming", "executing-plans", "receiving-code-review", "requesting-code-review",
+        "systematic-debugging", "test-driven-development", "verification-before-completion", "writing-plans",
     },
     "matt-pocock": {
-        "code-review", "codebase-design", "diagnosing-bugs", "domain-modeling", "grilling",
+        "code-review", "codebase-design", "diagnosing-bugs", "domain-modeling", "grilling", "handoff",
         "improve-codebase-architecture", "research", "tdd", "writing-for-agents",
     },
     "ponytail": {"ponytail", "ponytail-audit", "ponytail-debt", "ponytail-review"},
+    "bmad-game-dev": {"gds-playtest-plan", "gds-test-framework", "gds-performance-test"},
 }
 
 VIETNAMESE_ALIASES = {

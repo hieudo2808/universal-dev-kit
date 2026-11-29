@@ -26,37 +26,23 @@
       "repository": "Fission-AI/OpenSpec",
       "revision": "dff0188f8bfb526cd19390331fc3dfb10381fb88",
       "license": "MIT",
-      "summary": "Specification lifecycle CLI, schemas, agent profiles, change proposals, validation, and archives.",
+      "summary": "Specification schemas, templates, and docs (subset: schemas/, docs/, README.md, LICENSE). UDK implements the validation and archive rules in Python.",
       "directory": "vendor/openspec",
-      "files": 1401,
-      "sha256": "491c8a97289b0ed4c0cd2ea9f1be83eb70c940e1a6c1fd143e515c85627abc0e"
-    },
-    {
-      "id": "spec-kit",
-      "repository": "github/spec-kit",
-      "revision": "f2010547121b3351e4923fe467205079e4593a32",
-      "license": "MIT",
-      "summary": "Spec-driven development CLI, workflow runtime, command templates, integrations, extensions, and review gates.",
-      "directory": "vendor/spec-kit",
-      "files": 1072,
-      "sha256": "427528b03d9206427733cc7ef1e7a6bf2834b2099bdf9f4c99c29ebdef2749fc"
-    },
-    {
-      "id": "gsd",
-      "repository": "open-gsd/gsd-core",
-      "revision": "7356d81d7de96c80e968f471279a47b4c5ff3642",
-      "license": "MIT",
-      "summary": "Project planning and recovery workflows, phase and milestone management, CLI, hooks, and MCP tooling.",
-      "directory": "vendor/gsd",
-      "files": 4671,
-      "sha256": "8b90a9296f883b792aa1b823a949db0a5731e7d7c642506193cb33f3c3307917"
+      "files": 34,
+      "sha256": "a25dc4f380888b1d160bf700e6a84b5439729a2cd396a0bef33043b0befbb351",
+      "subset": [
+        "LICENSE",
+        "README.md",
+        "docs",
+        "schemas"
+      ]
     },
     {
       "id": "bmad-game-dev",
       "repository": "bmad-code-org/bmad-module-game-dev-studio",
       "revision": "ff8870955203e1665f4bf75a64049078e6d4080c",
       "license": "MIT",
-      "summary": "Game development agents and workflows for game design, production, engine-aware QA, and playtesting.",
+      "summary": "Game design, engine-aware QA, and playtest guides, read as references. Workflows that need the BMad Method runtime are not installed.",
       "directory": "vendor/bmad-game-dev",
       "files": 323,
       "sha256": "66ad84199f325276ce5c300adeee7de88c2a27dee013b6d7d134ae14101197ab"
@@ -80,16 +66,6 @@
       "directory": "vendor/skillrouter",
       "files": 202,
       "sha256": "e03601876a353a804dedc2a261b43b2db2d2db44665844af2263d7d1a4c97ec0"
-    },
-    {
-      "id": "bmad-method",
-      "repository": "bmad-code-org/BMAD-METHOD",
-      "revision": "bab9082c3e884e0d72c759bcd1a6d90bcc01be84",
-      "license": "MIT",
-      "summary": "Stable BMad Method 6.12.4 source and dependency for the Game Dev Studio workflows.",
-      "directory": "vendor/bmad-method",
-      "files": 641,
-      "sha256": "27ec3b111f9fc59646a1763858299f34d33ce4c4c839bbe191f338224b3ae1ee"
     }
   ]
 }

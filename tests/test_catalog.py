@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ KIT = Path(__file__).resolve().parents[1]
 
 class CatalogTests(unittest.TestCase):
     def test_source_integrity_and_routed_assets(self):
-        self.assertEqual(len(catalog.check_sources(KIT)), 9)
+        self.assertEqual(len(catalog.check_sources(KIT)), 6)
         for _, guides in routes.ROUTES.values():
             for source, path in guides:
                 with self.subTest(source=source, path=path):
@@ -29,7 +30,7 @@ class CatalogTests(unittest.TestCase):
                 catalog.unpack(KIT, "matt-pocock", destination)
 
     def test_agent_workflows_exclude_github_actions(self):
-        entries = catalog.inventory(KIT, "gsd", "workflow")
+        entries = catalog.inventory(KIT, "bmad-game-dev", "workflow")
         self.assertTrue(entries)
         self.assertFalse(any(item["path"].startswith(".github/workflows/") for item in entries))
 

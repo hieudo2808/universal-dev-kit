@@ -1,3 +1,4 @@
+import udk_test_env  # noqa: F401  (isolates the consent key)
 import json
 import os
 import shutil
@@ -211,11 +212,11 @@ enabled = true
         self.assertEqual(result["backend"], registry.BACKEND)
         self.assertIn("calibration-math", [hit["name"] for hit in result["hits"]])
         self.assertNotIn("phantom-scale-flow", [hit["name"] for hit in result["hits"]])
-        lifecycle = "gsd:skills/gsd-autonomous/SKILL.md"
+        lifecycle = "superpowers:skills/using-superpowers/SKILL.md"
         self.write(self.project, ".universal-dev-kit/checks.json", json.dumps({"capabilities": {"web": [lifecycle]}}))
         result = self.search(lifecycle, profile="web")
         self.assertEqual([item["id"] for item in result["preferred"]], [lifecycle])
-        self.assertNotIn("gsd-autonomous", [hit["name"] for hit in result["hits"]])
+        self.assertNotIn("using-superpowers", [hit["name"] for hit in result["hits"]])
         self.assertEqual(self.search(UNITY_TEST, profile="unity")["hits"][0]["id"], UNITY_TEST)
 
 
