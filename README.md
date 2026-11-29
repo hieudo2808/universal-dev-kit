@@ -78,7 +78,7 @@ kiểu task, profile, review và chuyển trạng thái từ bản cũ.
 python .universal-dev-kit/devkit.py discover
 python .universal-dev-kit/devkit.py search "grilling requirement decisions" --stage clarify
 python .universal-dev-kit/devkit.py select "browser test" --host codex
-python .universal-dev-kit/devkit.py search "playtest acceptance criteria" --profile unity
+python .universal-dev-kit/devkit.py search "playtest plan" --profile unity
 python .universal-dev-kit/devkit.py route unity
 python devkit.py assets gsd --kind workflow
 python devkit.py skill matt-pocock grilling

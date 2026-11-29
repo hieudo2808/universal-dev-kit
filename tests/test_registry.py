@@ -102,6 +102,14 @@ enabled = true
         self.assertTrue(any("path:missing-udk-eval-tool" in item and "unavailable" in item for item in result["warnings"]))
         self.assertEqual(self.discover(profile="unity")["preferred"][0]["id"], UNITY_TEST)
 
+    def test_blank_mcp_config_is_silent_but_malformed_config_warns(self):
+        path = self.write(self.home, ".gemini/config/mcp_config.json", "")
+        for content in (b"", b" \t\n", b"\xef\xbb\xbf\n", b"{"):
+            with self.subTest(content=content):
+                path.write_bytes(content)
+                self.assertEqual(any(str(path) in warning for warning in self.discover()["warnings"]),
+                                 content == b"{")
+
     def test_missing_node_is_reported_while_discovery_remains_available(self):
         with patch("udk.registry.shutil.which", return_value=None):
             result = self.search("grilling")

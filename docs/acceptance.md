@@ -28,6 +28,7 @@
 
 1. Create a disposable Git project with a product file, a build command and a test command. Add a harmless marker setting or existing hook to each host config so the uninstall check has an observable input. Keep a copy of the original config.
 2. From the kit checkout, run `python devkit.py init PATH`. Open the fixture in the native host, trust the project and approve its project hooks using that host's controls. Record host version and hook trust status.
+   For Antigravity, record only the `invocationNum` values observed on the first `PreInvocation` and any continuation of the same user turn. Verify that the first invocation injects UDK context. The adapter currently expects `0` and treats an omitted value as `0`.
 3. Start with a natural Vietnamese request such as “Thêm bộ lọc cho danh sách, vẫn giữ lựa chọn khi đổi trang”. Record the prompt event, the current task read, the skill selected and the question about whether the selection survives a reload. Try a structured edit before approval and capture the denied result.
 4. Fill the proposal, design, plan and trace. Run `approve ID` as the user. Repeat the structured edit. Edit the spec and confirm that `status` returns to Clarify and structured product edits are denied again. Restore or approve the revised design.
 5. Make a build fail and try `verify` and `complete`. Fix the build, make a test fail, and repeat. With green checks, try `complete` before linking a required check or implementation path.

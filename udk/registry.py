@@ -185,6 +185,8 @@ def _config(path, warnings):
         if path.stat().st_size > MAX_FILE:
             raise ValueError
         content = path.read_text(encoding="utf-8-sig")
+        if not content.strip():
+            return {}
         if path.suffix == ".toml":
             if tomllib is None:
                 warnings.append(f"TOML discovery requires Python 3.11+ or tomli: {path}")
