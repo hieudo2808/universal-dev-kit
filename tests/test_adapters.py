@@ -300,7 +300,7 @@ class AdapterTests(unittest.TestCase):
             encoding="utf-8",
         )
         install(self.root, self.kit, ("codex",), True)
-        worktree = Path(self.temp.name) / "linked café"
+        worktree = (Path(self.temp.name) / "linked café").resolve()
         self.git("worktree", "add", "--detach", "-q", str(worktree))
         command = self.host_command("codex", "Stop")
         payload = {"cwd": str(worktree), "message": "Việt Nam"}
