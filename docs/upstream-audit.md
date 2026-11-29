@@ -1,30 +1,24 @@
-# Kiểm tra nguồn upstream
+# Nguồn upstream
 
-Các nhận định dưới đây áp dụng cho các commit trong [sources.lock.json](../sources.lock.json).
-Danh mục tệp được đọc trực tiếp từ pin. `assets SOURCE --kind KIND` liệt kê
-`skill`, `command`, `workflow`, `hook`, `script` hoặc `all`. Một số bản
-nguồn chứa định nghĩa cho nhiều host, dữ liệu kiểm thử và ví dụ. Số tệp
-`SKILL.md` trong cây bao gồm cả những bản đó.
+Các nguồn dưới đây được pin theo [sources.lock.json](../sources.lock.json) và
+kiểm bằng `source-check` (số file và SHA-256). Mỗi nguồn chỉ được dùng như tài
+liệu hướng dẫn: UDK không chạy installer, hook hay CLI của upstream.
 
-| Nguồn | SKILL.md | Bề mặt đã kiểm tra và điều kiện chạy | Vai trò trong UDK |
-|---|---:|---|---|
-| Superpowers | 15 | `skills/`, `hooks/hooks.json`, `scripts/` và các manifest plugin theo host. Bootstrap có thể đưa quy trình và định dạng spec, plan, worktree riêng vào chat. | Dùng phỏng vấn thiết kế, TDD, debug và hướng dẫn review. Ghi thiết kế và kế hoạch vào thay đổi OpenSpec đang hoạt động. |
-| Matt Pocock Skills | 39 | `skills/`, plugin Claude và script kiểm tra nguồn. Các skill có thể yêu cầu tracker, tài liệu domain hoặc công cụ dự án. Một số hướng dẫn tạo issue, sửa tracker hoặc thêm project convention. | Dùng `grilling`, domain modeling và debug. Hành động với tracker yêu cầu quyền riêng của dự án. |
-| OpenSpec | 32 | Xem `schemas/spec-driven`, agent contract, bộ tạo command, workflow, `bin/openspec.js` và script build. CLI upstream cần Node ≥22.20 và output `dist/` từ quá trình build. | Dùng mẫu upstream và cấu trúc proposal, design, tasks, spec delta. UDK kiểm tra và băm các tệp của thay đổi, kèm trace. |
-| Spec Kit | 2 | `templates/commands`, `workflows/`, integrations, hooks, extension và script shell/PowerShell. CLI Python ≥3.11 từ `pyproject.toml` cần dependency và quản lý `.specify/` cùng bộ spec/plan/tasks riêng. | Dùng tiêu chí làm rõ và hướng dẫn bugfix. Mọi quyết định và task ID ghi vào thay đổi đang hoạt động. |
-| GSD | 144 | `commands/gsd`, `gsd-core/workflows`, `hooks/`, `scripts/`, installer và manifest plugin. CLI cần Node ≥24, dependency và phần build để chạy đủ bề mặt. Quy trình tạo `.planning/`, phase và milestone. | Dùng kỹ thuật resume và verification. `status` và worktree hiện tại cung cấp trạng thái tiếp tục. |
-| BMad Method | 60 | `src/bmm-skills`, `src/core-skills`, module help/manifest, các runtime script và CLI cài đặt. Gói cần Node ≥20.12 và dependencies, một số hướng dẫn cần `_bmad`, output đã cài đặt hoặc `uv`. | Dùng các kỹ thuật phân tích, thiết kế và review khi phù hợp. Lưu quyết định, việc cần làm và bằng chứng trong UDK. |
-| BMad Game Dev Studio | 33 | `src/workflows` chứa game design, production, QA và playtest, cùng plugin, script build và package Node ≥22. Các workflow tham chiếu dữ liệu, module core và output của BMad. | Profile Unity tham khảo thiết kế QA và playtest. Tiêu chí chạy nền và nghiệm thu tương tác do dự án cấu hình. |
-| Ponytail | 12 | `skills/`, `commands/`, hooks theo host, script và plugin. Một số source của host chạy Python, shell hoặc JavaScript tùy bề mặt, và có thể nạp chỉ dẫn khi khởi động. | Dùng nguyên tắc sửa tối thiểu và review đơn giản sau khi chốt phạm vi. |
-| SkillRouter | 49 | `dist/src/`, CLI/MCP, hook và fixtures. Package Node ≥20. Server MCP upstream dùng SDK và Zod. | Gọi index, xếp hạng và đọc skill bằng engine lexical đã pin. Chạy Node cục bộ, với dữ liệu từ registry và các bộ lọc, qua tiến trình ngắn hạn. |
+| Nguồn | Dùng để làm gì trong UDK | Skill được `route` và `search` |
+|---|---|---|
+| Superpowers | Brainstorm thiết kế, viết plan, thực thi plan, TDD, debug, review, kiểm trước khi hoàn tất | brainstorming, writing-plans, executing-plans, test-driven-development, systematic-debugging, requesting-code-review, receiving-code-review, verification-before-completion |
+| Matt Pocock Skills | Phỏng vấn làm rõ quyết định, domain modeling, thiết kế codebase, chẩn đoán lỗi, TDD, review, handoff | grilling, domain-modeling, codebase-design, diagnosing-bugs, tdd, code-review, handoff, research, improve-codebase-architecture, writing-for-agents |
+| Ponytail | Sửa tối thiểu, review đơn giản, audit, theo dõi nợ kỹ thuật | ponytail, ponytail-review, ponytail-audit, ponytail-debt |
+| OpenSpec (subset: schemas, docs, README, LICENSE) | Template proposal/design/tasks/spec cho `start`. Luật validate (ADDED/MODIFIED/REMOVED/RENAMED, SHALL/MUST, scenario) và archive được viết lại bằng Python theo `docs/` của OpenSpec, không cần Node 22 | — |
+| BMad Game Dev Studio | QA, playtest, performance test cho profile Unity | gds-playtest-plan, gds-test-framework, gds-performance-test |
+| SkillRouter | Engine xếp hạng lexical cho `search`, chạy qua `udk/router.mjs` với Node ≥ 20 | — |
 
-UDK đăng ký một skill chung và các adapter của mình. Upstream có thể được đọc
-đầy đủ, bao gồm nguồn, CLI, hook và workflow. Những installer, service, lifecycle
-và hook upstream chỉ chạy khi người dùng chủ động thực hiện một thao tác riêng.
-Nếu một hướng dẫn yêu cầu dựng thêm plan, milestone hoặc sprint, áp dụng kỹ
-thuật liên quan vào `tasks.md`, `trace.json` và trạng thái hiện tại. Những
-thay đổi trạng thái qua host chỉ dùng API workflow của UDK.
+Đã bỏ khỏi bundle: GSD, Spec Kit, BMad Method. Chúng có lifecycle, thư mục
+trạng thái và CLI riêng (`.planning/`, `.specify/`, `_bmad`) trùng vai trò với
+UDK, và các file từng được route (danh mục inventory, YAML runtime) không phải
+hướng dẫn agent làm theo được.
 
-`source-check` xác nhận số tệp và SHA-256 theo từng pin. Kiểm thử tích hợp
-SkillRouter gọi trực tiếp engine đã ghim. Dependency và hàm ý cài đặt của các
-gói còn lại được kiểm tra từ mã và manifest của bản nguồn.
+Khi một guide yêu cầu tạo plan, spec, tracker, commit hay release theo kiểu
+riêng, agent dùng kỹ thuật đó bên trong `tasks.md`, `trace.json` và lifecycle
+của UDK. `tests/test_catalog.py` kiểm mọi guide trong `route` đọc được, và
+`tests/test_autoflow.py` cùng kiểm tra mỗi guide đều có trong index tìm kiếm.

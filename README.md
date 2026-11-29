@@ -1,110 +1,105 @@
 # Universal Dev Kit
 
-Một quy trình phát triển dùng chung cho **Codex, Claude Code và Google Antigravity**.
-Mở cùng Git worktree trong app bạn đang dùng để tiếp tục cùng đặc tả, kế hoạch,
-quyết định duyệt và bằng chứng kiểm chứng.
+Một quy trình phát triển dùng chung cho **Claude Code và Codex** (Antigravity giữ
+adapter cũ, chưa kiểm trên host thật). Cài một lần ở cấp user, sau đó mọi repo Git
+đều tự dùng quy trình mà không cần nhắc: agent tự phân loại yêu cầu, viết spec,
+xin duyệt trong chat, triển khai, kiểm chứng, lưu bằng chứng và archive.
 
-## Cài vào project
+## Cài đặt
 
-Cần Python 3.10+, Git, và Node 20+ nếu dùng SkillRouter. Từ thư mục kit đã clone:
+Cần Python 3.10+, Git, Node 20+ (cho `search`).
 
-~~~powershell
-python devkit.py doctor
-python devkit.py init 'E:\path\to\project'
+**Claude Code (plugin):**
+
+~~~text
+/plugin marketplace add hieudo2808/universal-dev-kit
+/plugin install universal-dev-kit@universal-dev-kit
 ~~~
 
-| Chế độ | Runtime |
-|---|---|
-| `shared` (mặc định cho project mới) | Mỗi project chạy từ bản xuất theo commit Git của kit trung tâm. Các project pin cùng commit chia sẻ bản xuất. Chạy lại `init` từ checkout trung tâm để chọn commit hiện tại. |
-| `standalone` | Project giữ bản sao runtime và nguồn đã pin, dùng được khi tách khỏi checkout kit trung tâm. Chạy lại `init --mode standalone` để cập nhật. |
+Hoặc dùng bản clone cục bộ khi phát triển: `claude --plugin-dir D:\path\to\universal-dev-kit`.
 
-Cả hai chế độ dùng lệnh `python .universal-dev-kit/devkit.py` từ project. Mặc định
-cài adapter cho ba host. Dùng `--hosts codex,claude` để chọn host hoặc
-`--no-hooks` để dùng skill và chỉ dẫn trong repo. Khi mở app, thực hiện trust
-và phê duyệt hook theo cơ chế riêng của host. Với project mới clone, chạy
-`init` trên máy đó để tạo runtime cục bộ. Khi một linked worktree có cấu hình
-hook, hook có thể tìm runner của checkout gốc qua Git common directory. Để
-chạy CLI trực tiếp trong linked worktree chưa cài runner, dùng đường dẫn tuyệt
-đối đến `devkit.py` của kit hoặc runner gốc, thêm `--project .` với lệnh task.
-
-`init` ghép các mục của kit vào cấu hình project hiện có và giữ chế độ đã cài
-khi không truyền `--mode`. Bản shared lấy nội dung đã commit. Bản nguồn không có
-Git dùng fingerprint và yêu cầu chạy lại `init` khi runtime đổi. `uninstall PROJECT`
-gỡ mục được kit quản lý và báo mục đã được người
-dùng sửa cần giữ. Kit giữ cấu hình kiểm chứng, spec và trạng thái task hiện có.
-
-## Từ prompt đến bàn giao
-
-1. Nhập yêu cầu trong chat gốc. Skill chung hướng agent đọc `status` và mở
-   hoặc tiếp tục task. Hook nhận prompt cung cấp cùng hướng dẫn khi host
-   phát sự kiện và cho phép hook chạy.
-2. Agent đọc repo và hỏi những quyết định ảnh hưởng đến hành vi, kiến trúc
-   hoặc nghiệm thu. Dùng `start ID` để tạo thay đổi OpenSpec với proposal,
-   design, spec delta, `tasks.md` và `trace.json`. `validate` kiểm tra độ
-   đầy đủ, quyết định mở, tiêu chí kiểu scenario và liên kết task/check.
-3. Người dùng đọc spec, plan và policy kiểm chứng rồi chạy `approve ID`
-   trong terminal. Thay đổi tài liệu đã duyệt hay nghĩa vụ kiểm chứng yêu
-   cầu duyệt lại. Có thể tick task trong kế hoạch khi thực hiện xong.
-4. Agent theo plan, chạy `verify`, xem kết quả và ghi `evidence`. Sửa lỗi,
-   cập nhật trạng thái task và chạy lại kiểm chứng sau khi có thay đổi.
-5. Ghi independent review và xác nhận thủ công nếu policy yêu cầu.
-   `complete` chặn những nghĩa vụ còn thiếu. `status --require-done`
-   trả mã lỗi nếu bàn giao chưa hợp lệ.
+**Codex (cấp user):**
 
 ~~~powershell
-python .universal-dev-kit/devkit.py start inventory-filter --kind feature --risk normal --profile web
-python .universal-dev-kit/devkit.py validate
-python .universal-dev-kit/devkit.py approve inventory-filter
-python .universal-dev-kit/devkit.py verify --json
-python .universal-dev-kit/devkit.py evidence R1 --implementation src/filter.ts --check test
-python .universal-dev-kit/devkit.py complete
-python .universal-dev-kit/devkit.py status --require-done
+python devkit.py install-user --hosts codex
 ~~~
 
-Thay đổi nhỏ có thể dùng Fast Track với `start ID --fast-track --risk low`.
-Fast Track vẫn yêu cầu approval, verification, evidence và completion gate.
+Lệnh này ghi `~/.codex/hooks.json`, bật `[features] hooks = true` trong
+`~/.codex/config.toml`, thêm khối chỉ dẫn vào `~/.codex/AGENTS.md` và skill vào
+`~/.codex/skills/`. Gỡ bằng `--remove`. Máy không dùng plugin Claude có thể chạy
+`install-user --hosts claude` (đừng bật cả hai).
 
-Trong ví dụ, hãy cấu hình Web trước, điền spec/trace và hoàn thành các task
-trước khi gọi `verify`. Dùng `start ID --spec PATH` để chọn đặc tả hiện có.
-Task mới dùng OpenSpec với plan và trace, hoặc dùng Fast Track cho thay đổi ít
-rủi ro. Task đã lưu từ phiên bản cũ có thể tiếp tục dùng spec một file trong
-phạm vi policy tương thích.
-[Hợp đồng spec, policy và bằng chứng](docs/workflow.md) mô tả định dạng đầy đủ,
-kiểu task, profile, review và chuyển trạng thái từ bản cũ.
-
-## Tìm skill và công cụ
+**Cấu hình một lần:**
 
 ~~~powershell
-python .universal-dev-kit/devkit.py discover
-python .universal-dev-kit/devkit.py search "grilling requirement decisions" --stage clarify
-python .universal-dev-kit/devkit.py select "browser test" --host codex
-python .universal-dev-kit/devkit.py search "playtest plan" --profile unity
-python .universal-dev-kit/devkit.py route unity
-python devkit.py assets gsd --kind workflow
-python devkit.py skill matt-pocock grilling
+python devkit.py config --owner <github-owner-của-bạn>
 ~~~
 
-`discover` liệt kê nguồn bundled, skill cài ở project hoặc user, plugin nhận
-diện được, khai báo MCP và executable đã tìm thấy. `search` gọi engine lexical
-của SkillRouter đã pin, rồi trả ID dùng với `read-skill ID`. `select` chọn
-skill, MCP, plugin hoặc CLI theo task, host và availability evidence, kèm
-fallback. Trạng thái khám
-phá cho biết bằng chứng cục bộ sẵn có. Việc một MCP xuất hiện trong config
-chỉ xác nhận khai báo của nó. Registry không tự khởi chạy MCP hoặc plugin.
-Các cụm tiếng Việt thông dụng được bổ sung từ khóa tiếng Anh trước khi xếp
-hạng lexical. Với truy vấn chưa có kết quả phù hợp, dùng tên skill hoặc
-`route STAGE`.
+Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `openspec/` và
+`.universal-dev-kit/checks.json`. Repo của người khác giữ các file đó cục bộ qua
+`.git/info/exclude`. Tắt cho một repo: tạo file `.udk-off` ở gốc repo hoặc chạy
+`config --disable-repo PATH`.
 
-Xem [audit chín nguồn upstream](docs/upstream-audit.md),
-[pin và SHA-256](sources.lock.json), [giấy phép](THIRD_PARTY_NOTICES.md).
+Project đã cài theo kiểu cũ (`init`) chạy `python devkit.py migrate PROJECT` để gỡ
+adapter cấp project, giữ nguyên spec, trạng thái và `checks.json`.
 
-## Quyền của host và kiểm chứng
+## Agent tự làm gì
 
-Hook kiểm soát các công cụ sửa file có cấu trúc được adapter liệt kê. Quyền
-ghi qua shell, MCP, Unity Editor và công cụ khác do host và project quản lý.
-Approval và receipt là kiểm soát quy trình cục bộ. Tiến trình có quyền ghi vào
-Git metadata hoặc cấu hình hook có thể sửa các dữ liệu đó. Xem
-[ma trận adapter và bằng chứng test](docs/verification.md).
+| Bậc | Khi nào | Luồng |
+|---|---|---|
+| Trả lời | Hỏi đáp, giải thích, đọc code | Trả lời luôn, không tạo task |
+| Fast Track | ≤ ~30 dòng, không đổi API/schema, không migration, không đụng auth/bảo mật/CI/lockfile | `start --fast-track --risk low`, điền `change.md`, `self-approve --reason`, verify. Vượt phạm vi thì `verify` từ chối và agent phải xin duyệt |
+| Đầy đủ | Còn lại | Spec OpenSpec, `request-approval`, **dừng chờ bạn trả lời trong chat** |
+
+1. **Khởi động.** Hook `SessionStart` và `UserPromptSubmit` đưa chỉ dẫn, đường dẫn
+   CLI và pha hiện tại vào ngữ cảnh mỗi session.
+2. **Bắt đầu task.** `start` tạo branch `udk/<task>`. Nếu worktree đang có thay
+   đổi chưa commit, agent hỏi bạn (stash, mang theo bằng `--carry-changes`, hay
+   dừng). `start` dò lệnh kiểm chứng từ project (npm/pnpm/yarn, pytest, cargo, go,
+   dotnet; Unity được nhắc cấu hình) và ghi vào `checks.json`.
+3. **Spec.** OpenSpec: proposal, design, delta spec (`## ADDED/MODIFIED/REMOVED
+   Requirements`, SHALL/MUST, scenario WHEN/THEN), `tasks.md`, `trace.json`.
+   `validate` kiểm tra cấu trúc theo luật OpenSpec.
+4. **Duyệt trong chat.** `request-approval` lưu digest của gói spec + plan + checks
+   và in mã ngắn. Tin nhắn **kế tiếp** của bạn có "duyệt", "đồng ý", "approve",
+   "yes"… thì hook `UserPromptSubmit` (do host chạy, không phải agent) ghi nhận và
+   ký bằng khoá riêng của bạn ở `~/.universal-dev-kit/secret`. "ok" đứng một mình
+   không tính. Câu trả lời khác sẽ rút yêu cầu. Gói thay đổi sau khi trình bày thì
+   approval không được ghi.
+5. **Triển khai, commit, `verify`, `evidence`, `complete`.** Manual check và human
+   review cũng xác nhận qua chat. `status --require-done` phải trả 0 trước khi báo DONE.
+6. **`archive`.** Gộp delta vào `openspec/specs/<capability>/spec.md` và chuyển
+   change vào `openspec/changes/archive/YYYY-MM-DD-<id>/`. Merge, push, PR luôn hỏi bạn.
+
+## Mức bảo vệ thực tế
+
+- Edit/Write và lệnh shell (Bash/PowerShell) đều qua hook `PreToolUse`. Trước khi
+  được duyệt, các mẫu ghi file phổ biến qua shell (`>`, `tee`, `sed -i`,
+  `Set-Content`, `rm`, `git checkout --`, `npm install`, `python -c open(...)`…)
+  bị chặn; lệnh đọc, test, build và CLI của UDK vẫn chạy.
+- Lệnh chạm vào nội bộ UDK (state, khoá, audit log, `devkit.py hook`, `import udk`)
+  luôn bị chặn và ghi vào `.git/universal-dev-kit/audit.jsonl`. Có ghi nhận như vậy
+  trong task thì `complete` đòi bạn xác nhận trong chat.
+- State bị sửa tay sẽ mất chữ ký và quay về pha chờ duyệt.
+- Đây là **chặn lối thông thường cộng phát hiện**, không phải sandbox: một tiến
+  trình chạy code tuỳ ý với quyền của bạn vẫn có thể đọc khoá và giả mạo. Muốn
+  chặn tuyệt đối cần sandbox hoặc quyền của host.
+
+## Tìm skill
+
+~~~powershell
+python devkit.py route implement
+python devkit.py search "grilling requirement decisions" --stage clarify
+python devkit.py read-skill matt-pocock:skills/productivity/grilling/SKILL.md
+~~~
+
+Mọi guide trong `route` đều tìm được bằng `search`. Nguồn bundled: superpowers,
+matt-pocock skills, ponytail, OpenSpec (schemas, docs), BMad Game Dev (QA và
+playtest cho Unity), SkillRouter (engine tìm kiếm). Xem
+[pin và SHA-256](sources.lock.json), [giấy phép](THIRD_PARTY_NOTICES.md),
+[hợp đồng workflow](docs/workflow.md), [ma trận kiểm chứng](docs/verification.md).
+
+## Phát triển
 
 ~~~powershell
 python -B -m unittest discover -s tests

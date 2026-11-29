@@ -2,12 +2,18 @@
 
 ## Đặc tả và kế hoạch
 
-`start ID` ghi nhận điểm bắt đầu và tạo bản nháp trong
-`openspec/changes/ID/`. Điền các mục `Why`, `What Changes`, `Impact` trong
+`start ID` tạo branch `udk/ID`, đề xuất `checks.json` khi chưa có lệnh kiểm
+chứng, ghi nhận điểm bắt đầu và tạo bản nháp trong `openspec/changes/ID/`.
+Worktree có thay đổi chưa commit thì `start` dừng để agent hỏi người dùng;
+`--carry-changes` mang các thay đổi đó sang branch mới, `--no-branch` giữ
+branch hiện tại. Điền các mục `Why`, `What Changes`, `Impact` trong
 `proposal.md` và `Context`, `Goals / Non-Goals`, `Decisions`,
 `Risks / Trade-offs` trong `design.md`. Với mỗi yêu cầu dưới
-`specs/<capability>/spec.md`, mô tả hành vi, đặt tiêu đề `### Requirement:`
-và viết ít nhất một `#### Scenario:` có **WHEN** và **THEN**. Nếu bỏ một yêu
+`specs/<capability>/spec.md`, đặt nó trong `## ADDED Requirements`,
+`## MODIFIED Requirements` hoặc `## REMOVED Requirements`, đặt tiêu đề
+`### Requirement:`, viết nội dung có SHALL hoặc MUST và ít nhất một
+`#### Scenario:` có **WHEN** và **THEN**. Đổi tên dùng
+`## RENAMED Requirements` với cặp dòng `- FROM:` / `- TO:`. Nếu bỏ một yêu
 cầu, ghi lý do và cách chuyển đổi. `tasks.md` dùng danh sách có ID cố định,
 ví dụ `- [ ] 1.1 Add the filter`.
 
@@ -111,6 +117,50 @@ Fast Track dùng `start ID --fast-track --risk low`. Điền scope, scenario và
 checklist trong `change.md`, rồi liên kết check thật trong `trace.json`.
 Approval, `verify`, evidence và quy tắc DONE vẫn áp dụng.
 
+## Duyệt trong chat
+
+`request-approval ID` kiểm tra bản nháp, lưu digest của spec, plan, kind,
+risk, profile và `checks.json`, rồi in gói duyệt kèm mã ngắn. Lệnh trả mã 3
+nghĩa là đang chờ người dùng. Hook `UserPromptSubmit` đọc tin nhắn **kế tiếp**
+người dùng gõ:
+
+- Có từ đồng ý (`duyệt`, `đồng ý`, `chấp nhận`, `xác nhận`, `approve`, `yes`,
+  `lgtm`, `accept`, `confirm`) và không có phủ định ngay trước (`không`, `chưa`,
+  `đừng`, `not`, `don't`, `no`): approval được ghi với nguồn `chat`, ký bằng
+  khoá ở `~/.universal-dev-kit/secret` (đổi bằng biến `UDK_HOME`).
+- Tin nhắn khác: yêu cầu bị rút. Agent xử lý ý người dùng rồi xin lại.
+- Gói thay đổi sau khi trình bày: approval không được ghi.
+
+Chữ "ok" đứng một mình không được tính. Câu trả lời qua công cụ chọn đáp án
+của host không đi qua hook prompt nên không được tính. Manual check, human
+review, huỷ task đã duyệt và việc xem lại các lần chạm nội bộ UDK dùng cùng
+cơ chế: lệnh trả mã 3, người dùng trả lời, agent chạy lại đúng lệnh đó.
+Trong terminal tương tác, `approve ID` và các xác nhận vẫn hỏi trực tiếp và
+ghi nguồn `terminal`.
+
+State bị sửa tay mất chữ ký và quay về Clarify. Chữ ký không ngăn được một
+tiến trình chạy code tuỳ ý với quyền người dùng; hook shell và audit log
+chặn và ghi lại các cách thông thường.
+
+## Fast Track tự duyệt
+
+`self-approve ID --reason TEXT` chỉ dùng được với task `--fast-track --risk low`
+loại feature, bugfix hoặc refactor. Khi `verify`, UDK đếm số dòng sản phẩm
+thay đổi so với lúc bắt đầu (bỏ qua spec và `checks.json`). Vượt
+`fast_track.max_lines` (mặc định 30), có file nhị phân, hoặc đụng đường dẫn
+nhạy cảm (migration, auth/security/secret, `.env`, `.github/workflows/`,
+lockfile, OpenAPI/Swagger, `.proto`, `.graphql`, `.sql`) thì `verify` từ chối
+và agent phải `request-approval`. Thêm mẫu riêng bằng
+`"fast_track": {"max_lines": 30, "sensitive": ["regex"]}` trong `checks.json`.
+
+## Archive
+
+Sau DONE, `archive` áp dụng delta theo thứ tự RENAMED, REMOVED, MODIFIED,
+ADDED vào `openspec/specs/<capability>/spec.md` (tạo file với `## Purpose` và
+`## Requirements` nếu chưa có), chuyển change vào
+`openspec/changes/archive/YYYY-MM-DD-ID/`, ghi `history.jsonl` và đóng task.
+Lỗi như MODIFIED một yêu cầu không tồn tại sẽ dừng trước khi ghi file nào.
+
 ## Duyệt và bàn giao
 
 Duyệt gắn với spec, kind, risk, profile và cấu hình kiểm chứng. Chỉ tick
@@ -150,8 +200,9 @@ Review phải là JSON có cấu trúc và khớp receipt hiện tại. Dùng m�
 
 `FAIL` hoặc finding `high`, `critical`, `blocking` chưa `resolved` chặn
 DONE. Lấy `verification.snapshot` và `verification.spec` từ `status --json`.
-Record luôn khai `declared`. UDK ghi `human-confirmed` sau khi người dùng
-dùng `--review-source human` và xác nhận trong terminal cho đúng receipt.
+Record luôn khai `declared`. UDK ghi `human-confirmed` khi agent chạy
+`evidence ... --review-source human` và người dùng xác nhận trong chat (hoặc
+terminal) cho đúng receipt.
 Task rủi ro cao yêu cầu xác nhận đó. Xác nhận cục bộ dựa trên người vận hành
 terminal. Chưa có adapter xác thực danh tính qua host. Khi review được yêu cầu ở cả mức task và requirement,
 ghi cho `@task` và các ID tương ứng. Lặp `--accept` cho mọi mục thủ công
