@@ -1,7 +1,7 @@
 """User consent captured by the host, signed so a hand-edited state file is rejected.
 
-The host's prompt hook sees the text the user typed. When a request is pending,
-an affirmative reply in the very next prompt grants it. Records are signed with a
+The host's prompt hook sees the text the user typed. When a request is pending, a
+reply made only of approval words grants it; any other reply leaves it pending. Records are signed with a
 per-user key kept outside every repository. This raises the cost of forging an
 approval and makes tampering detectable; it does not stop a process that can run
 arbitrary code as the same user. The shell gate and the audit log cover that gap.
@@ -20,11 +20,14 @@ import unicodedata
 from pathlib import Path
 
 SOURCES = ("chat", "terminal", "self")
-AFFIRMATIVE = (
-    "duyet", "dong y", "chap nhan", "xac nhan", "approve", "approved", "yes", "lgtm", "accept",
-    "confirm", "confirmed",
+# A reply counts as approval only when every word in it comes from these lists and at least one is a
+# phrase of agreement. The text is compared after case folding and removing Vietnamese diacritics.
+AGREE = (
+    "duyet", "dong y", "chap nhan", "xac nhan", "ok", "oke", "okay", "okie", "yes", "approve", "approved",
+    "lgtm", "accept", "accepted", "confirm", "confirmed", "tien hanh", "trien khai", "lam theo de xuat",
+    "lam di", "go ahead",
 )
-NEGATION = r"(?:khong|chua|dung|ko|kg|not|don'?t|never|no)"
+FILLER = ("di", "nhe", "nha", "luon", "a", "roi", "em", "ban", "minh", "toi", "nhe ban", "please")
 
 
 def home() -> Path:
@@ -80,40 +83,40 @@ def valid(record: object, **expected) -> bool:
     return hmac.compare_digest(record["mac"], _mac(body))
 
 
-def _plain(text: str) -> str:
+def _words(text: str) -> list[str]:
     value = unicodedata.normalize("NFKD", text.casefold()).replace("đ", "d")
     value = "".join(char for char in value if not unicodedata.combining(char))
-    return re.sub(r"\s+", " ", value).strip()
+    return re.sub(r"[^\w]+", " ", value).split()
 
 
-MAX_REPLY = 200
-# Text that another session, a scheduled task, or the app itself inserts into the prompt stream.
-RELAYED = re.compile(
-    r"<\s*/?\s*[A-Za-z][\w:-]*(?:\s[^>]*)?>|\[(?:system|automated|tool|task)[^\]]*\]|"
-    r"\b(?:message from|sent by|on behalf of|forwarded|relayed|side-session|task-notification|"
-    r"teammate|subagent|another session|scheduled task)\b",
-    re.IGNORECASE,
-)
+PHRASES = sorted({tuple(item.split()) for item in AGREE + FILLER}, key=len, reverse=True)
+MAX_REPLY = 80
 
 
-def relayed(prompt: str) -> bool:
-    """A prompt that looks inserted by an agent, another session, or automation rather than typed."""
-    return bool(RELAYED.search(prompt))
+def affirmative(prompt: object, code: str | None = None) -> bool:
+    """True when the whole message is an approval and nothing else.
 
-
-def affirmative(prompt: object) -> bool:
-    """True when the user's own short, typed message grants the pending request."""
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_REPLY or relayed(prompt):
+    "duyet", "ok duyet nhe", or "dong y K3F9A2" count. "Minh se duyet sau", "duyet phan nao?",
+    "khong duyet", and anything containing a question mark do not: any word outside the fixed
+    vocabulary makes the message something other than an approval. A code, when given, must match.
+    """
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_REPLY or "?" in prompt:
         return False
-    text = _plain(prompt)
-    found = False
-    for word in AFFIRMATIVE:
-        for match in re.finditer(rf"(?<![\w'])({re.escape(word)})(?![\w'])", text):
-            before = [token.strip(",.;:!?") for token in text[:match.start()].split()[-2:]]
-            if any(re.fullmatch(NEGATION, token) for token in before):
-                return False
-            found = True
-    return found
+    words = _words(prompt)
+    agreed = False
+    index = 0
+    while index < len(words):
+        if code and words[index].upper() == code.upper():
+            index += 1
+            continue
+        for phrase in PHRASES:
+            if tuple(words[index:index + len(phrase)]) == phrase:
+                agreed = agreed or " ".join(phrase) in AGREE
+                index += len(phrase)
+                break
+        else:
+            return False
+    return agreed
 
 
 def code(token: str) -> str:

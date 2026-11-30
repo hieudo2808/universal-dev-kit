@@ -67,10 +67,17 @@ Refactor, research, and review work that keeps product behavior can set
 Run `udk request-approval ID`. Show the user the package it prints: the spec files and
 their key content, the plan, the checks, kind/risk/profile, and the code. Ask them to
 approve it in a plain chat message, then **stop and wait**. Do not use a multiple-choice
-tool for this: only the user's own typed message is recorded. Words such as "duyệt",
-"đồng ý", "approve", "yes" approve it. Any other reply withdraws the request: address it,
-revise, validate, and request again. Any change to the spec, plan, or checks after
-approval needs a new approval.
+tool for this: only the user's own typed message is recorded. A reply made only of
+approval words, such as "duyệt", "đồng ý", "ok", or "approve" (optionally with the code),
+approves it. Any other reply, including a question or "I'll approve later", leaves the
+request pending: answer it or revise, validate, and request again. Any change to the
+spec, plan, or checks after approval needs a new approval.
+
+A task belongs to the chat that drives it. If the hook says the task belongs to another
+chat, tell the user and ask whether to wait or move it here with `udk takeover ID`, which
+asks them to confirm in this chat. At the end of each turn the hook also checks
+`git status`: files changed without an approved task block the stop until you undo them,
+start a task, or explain that the user changed them.
 
 ## 5. Implement
 
@@ -101,4 +108,4 @@ its technique inside this lifecycle instead.
 - Write files from the shell before approval. Use the edit tools for the spec.
 - Claim DONE without `udk status --require-done` passing.
 - Send approval words on the user's behalf, or relay them from another session or agent.
-  Only the user's own short message approves.
+  Only the user's own message, made of approval words alone, approves.

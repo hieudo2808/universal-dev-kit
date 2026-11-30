@@ -23,7 +23,7 @@ from udk import adapters, archive, bootstrap, catalog, consent, hooks, policy, r
 
 KIT = Path(__file__).resolve().parent
 WORKFLOW_COMMANDS = ("start", "status", "validate", "approve", "request-approval", "self-approve", "baseline",
-                     "verify", "evidence", "complete", "archive", "cancel")
+                     "verify", "evidence", "complete", "archive", "cancel", "takeover")
 PENDING_EXIT = 3
 
 
@@ -42,7 +42,7 @@ def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
 
-def _confirm(project: Path, action: str, task: str, token: str) -> str:
+def _confirm(project: Path, action: str, task: str, token: str, *, any_session: bool = False) -> str:
     """Return the confirmation source, or ask for it in chat and stop."""
     if _interactive():
         print(f"Type {task} to confirm {action}: ", end="", file=sys.stderr, flush=True)
@@ -51,7 +51,7 @@ def _confirm(project: Path, action: str, task: str, token: str) -> str:
         return "terminal"
     if workflow.confirmed(project, token):
         return "chat"
-    workflow.request_confirmation(project, token, action)
+    workflow.request_confirmation(project, token, action, any_session=any_session)
     raise Pending(f"Show the user exactly what {action} covers and ask them to confirm it in chat "
                   f"(code {consent.code(token)}). Their next message must agree. Then rerun this command.")
 
@@ -102,6 +102,8 @@ def _parser() -> argparse.ArgumentParser:
     settings.add_argument("--owner", action="append", default=[], help="GitHub owner whose repositories you own.")
     settings.add_argument("--disable-repo", action="append", default=[], type=Path)
     settings.add_argument("--enable-repo", action="append", default=[], type=Path)
+    settings.add_argument("--node-runner", choices=(*bootstrap.NODE_RUNNERS, "auto"),
+                          help="Package manager for proposed Node checks; auto follows the project (default pnpm).")
     detect = commands.add_parser("detect-checks", help="Propose verification commands for the repository.")
     detect.add_argument("--project", type=Path)
     detect.add_argument("--write", action="store_true", help="Write them when checks.json has no commands.")
@@ -110,7 +112,7 @@ def _parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name)
         command.add_argument("--project", type=Path)
         command.add_argument("--json", action="store_true")
-        if name in {"start", "approve", "request-approval", "self-approve", "cancel"}:
+        if name in {"start", "approve", "request-approval", "self-approve", "cancel", "takeover"}:
             command.add_argument("task")
         if name == "start":
             command.add_argument("--spec", help="Project-relative path to a spec file or OpenSpec change directory.")
@@ -295,6 +297,15 @@ def _workflow_command(args: argparse.Namespace) -> int:
                 return PENDING_EXIT
     elif args.command == "self-approve":
         result = workflow.approve(project, args.task, source="self", detail=args.reason)
+    elif args.command == "takeover":
+        state = workflow.status(project)
+        if state["task"] != args.task:
+            raise workflow.WorkflowError(f"Active task is {state['task']}, not {args.task}.")
+        token = hashlib.sha256(f"takeover:{args.task}:{state.get('session')}".encode("utf-8")).hexdigest()
+        _confirm(project, f"moving task {args.task} from another chat to this one", args.task, token,
+                 any_session=True)
+        result = workflow.release(project, args.task)
+        result["message"] = "The task is released. The next devkit command from this chat takes it over."
     elif args.command == "cancel":
         state = workflow.status(project)
         if state["phase"] in ("approved", "verified"):
@@ -371,7 +382,11 @@ def _config(args: argparse.Namespace) -> None:
     disabled.extend(str(path.resolve()) for path in args.disable_repo if str(path.resolve()) not in disabled)
     enabled = {str(path.resolve()) for path in args.enable_repo}
     value.update(owners=owners, disabled_repos=[item for item in disabled if item not in enabled])
-    if args.owner or args.disable_repo or args.enable_repo:
+    if args.node_runner == "auto":
+        value.pop("node_runner", None)
+    elif args.node_runner:
+        value["node_runner"] = args.node_runner
+    if args.owner or args.disable_repo or args.enable_repo or args.node_runner:
         bootstrap.save_config(value)
     _json({"config": str(consent.home() / "config.json"), **value})
 

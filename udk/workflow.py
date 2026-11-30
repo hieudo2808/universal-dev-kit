@@ -277,7 +277,8 @@ def _describe(root: Path, state: dict | None) -> dict:
                 "pending_manual": [], "needs_verification": False, "pending_evidence": [],
                 "legacy_spec": spec.is_file(),
                 "fast_track": bool(state.get("fast_track")), "baseline_check": state.get("baseline_check"),
-                "approval_source": None, "pending_request": _public_pending(state)}
+                "approval_source": None, "pending_request": _public_pending(state),
+                "session": state.get("session")}
     if result is not None:
         response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False,
                                     "id": result.get("id"), "spec": result.get("spec"),
@@ -507,18 +508,23 @@ def request_approval(root: Path, task: str) -> dict:
             return _describe(root, state)
         state["pending"] = {"kind": "approve", "token": digest, "code": consent.code(digest),
                             "label": f"approval of {state['spec']} and its verification policy",
-                            "at": consent.now()}
+                            "at": consent.now(), "session": state.get("session")}
         _write_state(path, state)
         return _describe(root, state)
 
 
-def request_confirmation(root: Path, token: str, label: str) -> dict:
-    """Ask the user to confirm an exact record (manual checks, human review) in chat."""
+def request_confirmation(root: Path, token: str, label: str, *, any_session: bool = False) -> dict:
+    """Ask the user to confirm an exact record (manual checks, human review) in chat.
+
+    The reply must come from the chat that owns the task, except for a takeover, which the user
+    confirms from the chat that wants the task.
+    """
     path = _state_path(root)
     with _lock(path):
         state = _require_state(path)
         state["pending"] = {"kind": "confirm", "token": token, "code": consent.code(token),
-                            "label": label, "at": consent.now()}
+                            "label": label, "at": consent.now(),
+                            "session": None if any_session else state.get("session")}
         _write_state(path, state)
         return _describe(root, state)
 
@@ -535,19 +541,54 @@ def _drop_pending(path: Path) -> None:
         _write_state(path, state)
 
 
-def grant_from_prompt(root: Path, prompt: object, host: str) -> dict | None:
-    """Apply the user's next message to a pending request. Called only by the prompt hook."""
+def claim(root: Path, session: str | None) -> str | None:
+    """Bind the active task to the chat that first runs a devkit command for it. Return the owner."""
+    path = _state_path(root)
+    if not session or not path.exists():
+        return None
+    with _lock(path):
+        state = _read_state(path)
+        if state is None:
+            return None
+        if not state.get("session") and _describe(root, state)["phase"] != "done":
+            state["session"] = session
+            _write_state(path, state)
+        return state.get("session")
+
+
+def release(root: Path, task: str) -> dict:
+    """Unbind the task so the next chat that runs a devkit command for it takes it over."""
+    path = _state_path(root)
+    with _lock(path):
+        state = _require_state(path)
+        if state["task"] != task:
+            raise WorkflowError(f"Active task is {state['task']}, not {task}.")
+        state.pop("session", None)
+        state.pop("pending", None)
+        _write_state(path, state)
+        return _describe(root, state)
+
+
+def grant_from_prompt(root: Path, prompt: object, host: str, session: str | None = None) -> dict | None:
+    """Apply the user's message to a pending request. Called only by the prompt hook.
+
+    Only a message made entirely of approval words grants it. Any other message leaves the request
+    pending, so a question or a comment never approves and never silently cancels. A request from
+    another chat is left alone.
+    """
     path = _state_path(root)
     state = _read_state(path)
     if not state or not isinstance(state.get("pending"), dict):
         return None
     pending = state["pending"]
-    agreed = consent.affirmative(prompt)
+    owner = pending.get("session")
+    if owner and session and owner != session:
+        return None
+    agreed = consent.affirmative(prompt, pending.get("code"))
     result = {"granted": False, "label": pending.get("label"), "code": pending.get("code"),
               "kind": pending.get("kind")}
     detail = f"{host}:{hashlib.sha256(str(prompt).encode('utf-8')).hexdigest()[:16]}"
     if not agreed:
-        _drop_pending(path)
         return result
     if pending.get("kind") == "approve":
         grant = consent.sign({"kind": GRANT, "token": pending.get("token"), "at": pending.get("at"),

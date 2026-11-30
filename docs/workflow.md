@@ -121,17 +121,21 @@ Approval, `verify`, evidence và quy tắc DONE vẫn áp dụng.
 
 `request-approval ID` kiểm tra bản nháp, lưu digest của spec, plan, kind,
 risk, profile và `checks.json`, rồi in gói duyệt kèm mã ngắn. Lệnh trả mã 3
-nghĩa là đang chờ người dùng. Hook `UserPromptSubmit` đọc tin nhắn **kế tiếp**
-người dùng gõ:
+nghĩa là đang chờ người dùng. Hook `UserPromptSubmit` đọc từng tin nhắn người
+dùng gõ trong chat sở hữu task:
 
-- Có từ đồng ý (`duyệt`, `đồng ý`, `chấp nhận`, `xác nhận`, `approve`, `yes`,
-  `lgtm`, `accept`, `confirm`) và không có phủ định ngay trước (`không`, `chưa`,
-  `đừng`, `not`, `don't`, `no`): approval được ghi với nguồn `chat`, ký bằng
-  khoá ở `~/.universal-dev-kit/secret` (đổi bằng biến `UDK_HOME`).
-- Tin nhắn khác: yêu cầu bị rút. Agent xử lý ý người dùng rồi xin lại.
+- Cả tin nhắn chỉ gồm từ duyệt (`duyệt`, `đồng ý`, `ok`, `chấp nhận`, `xác nhận`,
+  `tiến hành`, `làm theo đề xuất`, `approve`, `yes`, `lgtm`, `accept`, `confirm`),
+  vài từ đệm (`nhé`, `đi`, `luôn`, `mình`…) và có thể kèm mã ngắn: approval được ghi
+  với nguồn `chat`, ký bằng khoá ở `~/.universal-dev-kit/secret` (đổi bằng `UDK_HOME`).
+  Không có dấu hỏi, tối đa 80 ký tự; mã kèm theo phải đúng.
+- Tin nhắn khác, kể cả câu hỏi hay "mình sẽ duyệt sau": yêu cầu vẫn chờ. Agent coi
+  đó là góp ý, trả lời hoặc sửa rồi xin lại.
+- Tin nhắn từ chat khác: bỏ qua.
 - Gói thay đổi sau khi trình bày: approval không được ghi.
 
-Chữ "ok" đứng một mình không được tính. Gọi `workflow.approve(source="chat")`
+So khớp nguyên tin nhắn với một bộ từ cố định thay vì tìm từ khoá trong câu, nên
+không cần đoán phủ định hay ngữ cảnh. Gọi `workflow.approve(source="chat")`
 mà không có yêu cầu đang chờ và grant do hook ký sẽ bị từ chối. Vì grant được
 tạo trong cùng mã nguồn, đây là rào cản thêm, không phải cách ly: shell gate và
 audit vẫn là lớp phát hiện chính. Câu trả lời qua công cụ chọn đáp án
@@ -140,6 +144,23 @@ review, huỷ task đã duyệt và việc xem lại các lần chạm nội b�
 cơ chế: lệnh trả mã 3, người dùng trả lời, agent chạy lại đúng lệnh đó.
 Trong terminal tương tác, `approve ID` và các xác nhận vẫn hỏi trực tiếp và
 ghi nguồn `terminal`.
+
+## Task thuộc một cuộc chat
+
+Hook đọc ID phiên của host (`session_id` ở Claude và Codex, `conversationId` ở
+Antigravity). Lệnh `devkit.py` đầu tiên của một chat sau `start` gắn task với chat
+đó. Chat khác trong cùng worktree vẫn đọc file, chạy lệnh đọc và `status`, nhưng
+không sửa file trong repo, không chạy lệnh đổi task (`request-approval`, `verify`,
+`complete`…) và lời duyệt của nó không được tính. `takeover ID` xin xác nhận trong
+chat mới rồi gỡ gắn kết; lệnh `devkit.py` kế tiếp của chat đó nhận task.
+
+## Kiểm tra cuối lượt
+
+Mỗi tin nhắn của người dùng lưu danh sách file đang thay đổi (kích thước và thời
+điểm sửa) vào `.git/universal-dev-kit/turns/`. Khi agent dừng, hook so lại. File đổi
+trong lượt mà pha hiện tại không cho phép (chưa có task, hoặc ngoài spec khi đang
+Clarify) chặn lần dừng đó một lần, kèm danh sách file. Chốt này không phụ thuộc tên
+công cụ nên bắt được cả thay đổi qua MCP hay công cụ mới.
 
 State bị sửa tay mất chữ ký và quay về Clarify. Chữ ký không ngăn được một
 tiến trình chạy code tuỳ ý với quyền người dùng; hook shell và audit log

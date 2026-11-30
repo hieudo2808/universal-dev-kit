@@ -23,7 +23,7 @@ bạn giữ nguyên.
 |---|---|---|
 | Claude app (Code) | `~/.claude/settings.json` | `~/.claude/rules/universal-dev-kit.md` |
 | Codex app | `~/.codex/hooks.json`, `[features] hooks = true` trong `~/.codex/config.toml` | khối trong `~/.codex/AGENTS.md` và `~/.agents/AGENTS.md` |
-| Antigravity IDE | plugin `~/.gemini/config/plugins/universal-dev-kit/` (gồm `hooks.json`, `rules/`, `skills/`) | `rules/` của plugin |
+| Antigravity IDE | plugin `~/.gemini/config/plugins/universal-dev-kit/` (gồm `hooks.json`, `rules/AGENTS.md`, `skills/`) | `rules/AGENTS.md` của plugin |
 
 Claude và Codex dùng skill chung ở `~/.agents/skills/universal-dev-kit`; Antigravity
 không đọc thư mục đó nên plugin mang theo skill riêng. Lệnh hook bắt đầu bằng
@@ -65,20 +65,27 @@ adapter cấp project, giữ nguyên spec, trạng thái và `checks.json`.
    CLI và pha hiện tại vào ngữ cảnh mỗi session.
 2. **Bắt đầu task.** `start` tạo branch `udk/<task>`. Nếu worktree đang có thay
    đổi chưa commit, agent hỏi bạn (stash, mang theo bằng `--carry-changes`, hay
-   dừng). `start` dò lệnh kiểm chứng từ project (npm/pnpm/yarn, pytest, cargo, go,
-   dotnet; Unity được nhắc cấu hình) và ghi vào `checks.json`.
+   dừng). `start` dò lệnh kiểm chứng từ project (Node, pytest, cargo, go, dotnet;
+   Unity được nhắc cấu hình) và ghi vào `checks.json`. Với Node, trình chạy lấy từ
+   `config --node-runner`, rồi trường `packageManager`, rồi lockfile; không có gì thì
+   dùng `pnpm`. Đặt `python devkit.py config --node-runner pnpm` để luôn dùng pnpm.
 3. **Spec.** OpenSpec: proposal, design, delta spec (`## ADDED/MODIFIED/REMOVED
    Requirements`, SHALL/MUST, scenario WHEN/THEN), `tasks.md`, `trace.json`.
    `validate` kiểm tra cấu trúc theo luật OpenSpec.
 4. **Duyệt trong chat.** `request-approval` lưu digest của gói spec + plan + checks
-   và in mã ngắn. Tin nhắn **kế tiếp** của bạn có "duyệt", "đồng ý", "approve",
-   "yes"… thì hook `UserPromptSubmit` (do host chạy, không phải agent) ghi nhận và
-   ký bằng khoá riêng của bạn ở `~/.universal-dev-kit/secret`. "ok" đứng một mình
-   không tính. Câu trả lời khác sẽ rút yêu cầu. Gói thay đổi sau khi trình bày thì
-   approval không được ghi.
-5. **Triển khai, commit, `verify`, `evidence`, `complete`.** Manual check và human
+   và in mã ngắn. Hook `UserPromptSubmit` (do host chạy, không phải agent) chỉ ghi
+   nhận khi **cả tin nhắn** chỉ gồm từ duyệt: "duyệt", "đồng ý", "ok duyệt nhé",
+   "approve", "lgtm", "làm theo đề xuất"…, có thể kèm mã. "Mình sẽ duyệt sau",
+   "duyệt phần nào?", "không duyệt" hay câu có dấu hỏi đều không tính, và yêu cầu
+   vẫn chờ. Gói thay đổi sau khi trình bày thì approval không được ghi.
+   Lời duyệt được ký bằng khoá riêng ở `~/.universal-dev-kit/secret`.
+5. **Mỗi task thuộc một cuộc chat.** Lệnh `devkit.py` đầu tiên sau `start` gắn task
+   với ID phiên của chat đó. Chat khác trong cùng worktree chỉ đọc được; lời duyệt
+   từ chat khác không được tính. Muốn chuyển task sang chat mới (ví dụ sau `/clear`)
+   thì chạy `takeover ID` và xác nhận trong chat mới.
+6. **Triển khai, commit, `verify`, `evidence`, `complete`.** Manual check và human
    review cũng xác nhận qua chat. `status --require-done` phải trả 0 trước khi báo DONE.
-6. **`archive`.** Gộp delta vào `openspec/specs/<capability>/spec.md` và chuyển
+7. **`archive`.** Gộp delta vào `openspec/specs/<capability>/spec.md` và chuyển
    change vào `openspec/changes/archive/YYYY-MM-DD-<id>/`. Merge, push, PR luôn hỏi bạn.
 
 ## Mức bảo vệ thực tế
@@ -91,13 +98,16 @@ adapter cấp project, giữ nguyên spec, trạng thái và `checks.json`.
   luôn bị chặn và ghi vào `.git/universal-dev-kit/audit.jsonl`. Có ghi nhận như vậy
   trong task thì `complete` đòi bạn xác nhận trong chat.
 - State bị sửa tay sẽ mất chữ ký và quay về pha chờ duyệt.
-- Trên Antigravity, thao tác UDK không chặn được trả `ask` chứ không phải `allow`,
-  để quyền hỏi của chính Antigravity vẫn áp dụng.
-- Lời duyệt chỉ được tính khi tin nhắn ngắn (≤200 ký tự) và không có dấu hiệu
-  được chèn bởi session khác, tác vụ tự động hay hệ thống. Đây là heuristic.
-- Đây là **chặn lối thông thường cộng phát hiện**, không phải sandbox: một tiến
-  trình chạy code tuỳ ý với quyền của bạn vẫn có thể đọc khoá và giả mạo. Muốn
-  chặn tuyệt đối cần sandbox hoặc quyền của host.
+- Cuối mỗi lượt, hook `Stop` so `git status` với lúc bạn gửi tin nhắn. File đổi
+  trong lượt mà không có task được duyệt (lọt qua công cụ hook không gác được) sẽ
+  chặn agent dừng cho tới khi nó hoàn tác, mở task hoặc báo rằng bạn tự sửa.
+- Trên Antigravity, thao tác UDK không chặn hiện trả `ask`. Tài liệu đi kèm bản
+  1.107 ghi `allow` là tự cho phép, còn tài liệu trên mạng ghi `allow` là nhường
+  cho chính sách mặc định. Sẽ chốt sau khi ghi payload thật trên máy.
+- **UDK là rào chắn quy trình, không phải sandbox.** Nó chống agent hấp tấp, quên
+  quy trình hoặc hiểu nhầm câu nói của bạn. Một tiến trình cố tình chạy code tuỳ ý
+  với quyền của bạn vẫn đọc được khoá và lách được mẫu chặn shell. Muốn chặn
+  tuyệt đối cần sandbox hoặc quyền của host.
 
 ## Tìm skill
 

@@ -4,12 +4,11 @@
 |---|---|---|---|---|---|
 | Claude app (Code) | `install-user` ghi `~/.claude/settings.json`; hoặc plugin `.claude-plugin/` với `hooks/hooks.json` | `SessionStart`, `UserPromptSubmit` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`, `PowerShell`; `PostToolUse` ghi audit lệnh shell | `UserPromptSubmit` đọc trường `prompt` | `block` khi chưa có verify hiện hành |
 | Codex app | `install-user` ghi `~/.codex/hooks.json` và `[features] hooks = true`; hoặc plugin `.codex-plugin/` với `hooks/codex-hooks.json` | `SessionStart`, `UserPromptSubmit` | `apply_patch`, `Edit`, `Write` và tên công cụ shell (`Bash`, `shell`, `exec_command`, `local_shell`, `unified_exec`, `shell_command`) | `UserPromptSubmit` | `block` |
-| Antigravity IDE | `install-user` tạo plugin `~/.gemini/config/plugins/universal-dev-kit/` với `hooks.json`, `udk_hook.py`, `rules/`, `skills/` | `PreInvocation` ở `invocationNum == 0`, trả `ephemeralMessage` | Công cụ sửa file và `run_command` (`toolCall.args.CommandLine`). Thao tác không bị chặn trả `ask`, không trả `allow` | Tài liệu `PreInvocation` không có trường nội dung tin nhắn. UDK đọc `lastUserInput`/`userInput`/`prompt` nếu có; nếu không, yêu cầu được giữ nguyên và dự phòng là `approve` ở terminal tích hợp | `continue` |
+| Antigravity IDE | `install-user` tạo plugin `~/.gemini/config/plugins/universal-dev-kit/` với `hooks.json`, `udk_hook.py`, `rules/AGENTS.md`, `skills/`. Lệnh hook là `python udk_hook.py …` trên Windows, `python3` nơi khác (Antigravity không có trường lệnh theo hệ điều hành) | `PreInvocation` ở `invocationNum == 0`, trả `ephemeralMessage` | Công cụ sửa file và `run_command` (`toolCall.args.CommandLine`). Thao tác không bị chặn hiện trả `ask`; chốt `allow` hay `ask` sau khi có payload thật | `lastUserInput` (tài liệu trên mạng ghi là trường chung của mọi payload) | `continue` |
 
-Lời duyệt chỉ được tính khi tin nhắn dài tối đa 200 ký tự và không mang dấu hiệu
-được chèn bởi session khác, tác vụ tự động hay hệ thống (thẻ `<...>`,
-`[system ...]`, "message from", "teammate", "subagent", …). Đây là heuristic:
-một tin nhắn chuyển tiếp không có các dấu hiệu đó vẫn có thể lọt.
+Lời duyệt chỉ được tính khi cả tin nhắn gồm các từ duyệt trong bộ từ cố định
+(xem [workflow](workflow.md#duyệt-trong-chat)) và đến từ chat sở hữu task. Tin
+nhắn chuyển tiếp từ session khác thường có thẻ hay tiền tố nên không khớp.
 
 ## Những gì hook bảo đảm và không bảo đảm
 
@@ -22,8 +21,11 @@ một tin nhắn chuyển tiếp không có các dấu hiệu đó vẫn có th�
 - Approval, xác nhận manual và human review được ký bằng khoá người dùng.
   Một tiến trình chạy code tuỳ ý với quyền người dùng vẫn có thể đọc khoá đó:
   đây là phát hiện, không phải cách ly.
-- MCP ghi file, Unity Editor và tiến trình ngoài nằm ngoài hook; dùng quyền
-  của host cho các công cụ đó.
+- MCP ghi file, Unity Editor và tiến trình ngoài không qua hook trước khi chạy.
+  Hook `Stop` vẫn phát hiện file trong repo bị đổi khi chưa có task được duyệt,
+  nhưng chỉ sau khi đã đổi.
+- Mỗi task gắn với một chat; chat khác không sửa được file trong repo cho tới khi
+  người dùng xác nhận `takeover`.
 
 ## Kiểm thử
 
@@ -32,6 +34,6 @@ python -B -m unittest discover -s tests -v
 python -B devkit.py source-check
 ~~~
 
-`tests/test_autoflow.py` phủ duyệt qua chat, chữ ký, Fast Track, gác shell,
+`tests/test_autoflow.py` phủ duyệt qua chat, gắn task với chat, kiểm tra cuối lượt, chữ ký, Fast Track, gác shell,
 audit, validator OpenSpec, archive, bootstrap, cài đặt cấp user và file plugin.
 Kết quả E2E trên host thật nằm trong [acceptance](acceptance.md).

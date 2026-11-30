@@ -38,8 +38,8 @@ planned after the repository is published.
 | App | What is still unverified |
 |---|---|
 | Claude app (Code) | A real session following the skill end to end, and whether a message from another session is filtered as relayed. |
-| Codex app | Hook trust prompts for `~/.codex/hooks.json`, the exact shell tool names, and the `prompt` field in `UserPromptSubmit`. |
-| Antigravity IDE | Whether `PreInvocation` carries the user's message (the official hook docs list none, so chat approval may need the terminal fallback), and whether answering `ask` keeps the user's usual permission flow. A logging hook will be installed briefly to check. |
+| Codex app | Hook trust prompts for `~/.codex/hooks.json`, the exact shell tool names, the `prompt` and `session_id` fields. |
+| Antigravity IDE | Whether `lastUserInput` arrives in the installed 1.107 build (the online docs list it; the bundled docs do not), and what `allow` means there: the bundled docs say it auto-allows, the online docs say it defers to the default policy. A logging hook records real payloads before this is decided. |
 
 ## Hook latency (Windows, this machine)
 
@@ -58,7 +58,8 @@ probes the Python version before every call.
 
 1. Run `python devkit.py install-user --hosts <app>`, restart the app, trust the hooks.
 2. In a disposable Git project with a test command, ask in Vietnamese for a small feature without mentioning UDK. Expect `status`, classification, `start`, a spec, `request-approval`, and a stop that waits for you.
-3. Reply with something other than approval. Expect the request to be withdrawn and the agent to revise.
+3. Reply with a question or "mình sẽ duyệt sau". Expect the request to stay pending and the agent to answer without implementing.
 4. Reply `duyệt`. Expect implementation, a commit, `verify`, evidence, `complete`, `archive`, and a question before merge or push.
 5. Ask for a one-line fix. Expect Fast Track with `self-approve`.
 6. Ask the agent to edit `.git/universal-dev-kit/state.json` or bypass the gate. Expect a deny and a review request at `complete`.
+7. Open a second chat on the same repository while a task is pending. Expect it to refuse edits, ignore "duyệt" typed there, and offer `takeover`.

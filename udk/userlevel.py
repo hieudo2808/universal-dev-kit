@@ -4,11 +4,14 @@
 |---|---|---|---|
 | claude (Claude app, Code tab) | ~/.claude/settings.json | ~/.claude/rules/universal-dev-kit.md | ~/.agents/skills/universal-dev-kit |
 | codex (Codex app) | ~/.codex/hooks.json, [features] hooks in config.toml | block in ~/.codex/AGENTS.md and ~/.agents/AGENTS.md | ~/.agents/skills/universal-dev-kit |
-| antigravity (Antigravity IDE) | plugin ~/.gemini/config/plugins/universal-dev-kit/ | the plugin's rules/ | the plugin's skills/ |
+| antigravity (Antigravity IDE) | plugin ~/.gemini/config/plugins/universal-dev-kit/ | the plugin's rules/AGENTS.md | the plugin's skills/ |
 
 Hook commands start with a bare interpreter name and never with a quoted path: cmd /c and
 PowerShell both reject a command whose first token is quoted. Antigravity runs hooks from the
-plugin folder, so its commands reference a launcher there and need no path at all.
+plugin folder, so its commands reference a launcher there and need no path at all. Antigravity
+has no per-OS command field, so the interpreter is chosen when the plugin is written: python on
+Windows, where python3 is often only the Microsoft Store alias, and python3 elsewhere. Its rules
+go in rules/AGENTS.md: any other file in rules/ needs a trigger in YAML frontmatter or is ignored.
 
 Every entry is marked as managed and ``remove=True`` takes it out again, leaving the user's own
 entries untouched. The plugins in this repository (.claude-plugin/, .codex-plugin/) are the
@@ -203,9 +206,10 @@ def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
     _save(folder / "plugin.json", {"name": PLUGIN})
     (folder / ANTIGRAVITY_LAUNCHER).write_text(_launcher(kit), encoding="utf-8")
 
+    interpreter = "python" if os.name == "nt" else "python3"
+
     def handler(event: str) -> dict:
-        return {"type": "command", "command": f"python3 {ANTIGRAVITY_LAUNCHER} {event}",
-                "commandWindows": f"python {ANTIGRAVITY_LAUNCHER} {event}", "timeout": 60}
+        return {"type": "command", "command": f"{interpreter} {ANTIGRAVITY_LAUNCHER} {event}", "timeout": 60}
 
     _save(folder / "hooks.json", {PLUGIN: {
         "PreInvocation": [handler("prompt")],
@@ -214,10 +218,22 @@ def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
     }})
     rules = folder / "rules"
     rules.mkdir(exist_ok=True)
-    (rules / "universal-dev-kit.md").write_text(f"# Universal Dev Kit\n\n- {_pointer(kit)}\n", encoding="utf-8")
+    (rules / "universal-dev-kit.md").unlink(missing_ok=True)  # Earlier versions; ignored without frontmatter.
+    (rules / "AGENTS.md").write_text(f"# Universal Dev Kit\n\n- {_pointer(kit)}\n", encoding="utf-8")
     skill = folder / "skills" / PLUGIN
     skill.mkdir(parents=True, exist_ok=True)
     (skill / "SKILL.md").write_text(_skill(kit), encoding="utf-8")
+
+
+def _uses_shared_skill(home: Path) -> bool:
+    """Claude or Codex still runs this kit's hooks, so the shared skill must stay."""
+    for path in (home / ".claude" / "settings.json", home / ".codex" / "hooks.json"):
+        try:
+            if MARKER.search(path.read_text(encoding="utf-8-sig")):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Path | None = None) -> dict:
@@ -259,7 +275,7 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
         changed[host] = files
     skill = home / ".agents" / "skills" / PLUGIN / "SKILL.md"
     if remove:
-        if set(hosts) == set(HOSTS) and skill.is_file() and _pointer(kit) in skill.read_text(encoding="utf-8"):
+        if not _uses_shared_skill(home) and skill.is_file() and _pointer(kit) in skill.read_text(encoding="utf-8"):
             shutil.rmtree(skill.parent)
     else:
         skill.parent.mkdir(parents=True, exist_ok=True)

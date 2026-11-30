@@ -121,11 +121,22 @@ def _scripts(package: dict) -> dict:
     return scripts if isinstance(scripts, dict) else {}
 
 
-def _node_runner(root: Path) -> str:
-    for lock, tool in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("bun.lock", "bun")):
+NODE_RUNNERS = ("pnpm", "npm", "yarn", "bun")
+
+
+def _node_runner(root: Path, package: dict) -> str:
+    """The user's configured runner, then the project's packageManager field, then its lockfile, else pnpm."""
+    chosen = config().get("node_runner")
+    if chosen in NODE_RUNNERS:
+        return chosen
+    declared = package.get("packageManager")
+    if isinstance(declared, str) and declared.split("@")[0] in NODE_RUNNERS:
+        return declared.split("@")[0]
+    for lock, tool in (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lockb", "bun"), ("bun.lock", "bun"),
+                       ("package-lock.json", "npm")):
         if (root / lock).exists():
             return tool
-    return "npm"
+    return "pnpm"
 
 
 def detect_checks(root: Path) -> dict:
@@ -140,10 +151,12 @@ def detect_checks(root: Path) -> dict:
     package_file = root / "package.json"
     if package_file.is_file():
         try:
-            scripts = _scripts(json.loads(package_file.read_text(encoding="utf-8-sig")))
+            package = json.loads(package_file.read_text(encoding="utf-8-sig"))
         except ValueError:
-            scripts = {}
-        runner = _node_runner(root)
+            package = {}
+        package = package if isinstance(package, dict) else {}
+        scripts = _scripts(package)
+        runner = _node_runner(root, package)
         for script, check in (("build", "build"), ("typecheck", "typecheck"), ("lint", "lint"), ("test", "test"),
                               ("test:smoke", "smoke"), ("test:e2e", "browser")):
             if script in scripts and not str(scripts[script]).startswith("echo \"Error: no test"):

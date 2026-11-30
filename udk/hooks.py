@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import bootstrap, consent
-from .workflow import WorkflowError, grant_from_prompt, status
+from .workflow import WorkflowError, claim, grant_from_prompt, status
 
 CODEX_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 HOSTS = ("codex", "claude", "antigravity")
@@ -38,9 +38,16 @@ SHELL_TOOLS = {
     "codex": {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command"},
     "antigravity": {"run_command"},
 }
-# Fields that may carry the user's own message. Claude Code and Codex send "prompt". Antigravity's
-# documented PreInvocation payload has none, so chat approval there waits for a field to appear.
+# Fields that may carry the user's own message. Claude Code and Codex send "prompt"; Antigravity
+# documents "lastUserInput" among the common fields of every hook payload.
 PROMPT_FIELDS = ("prompt", "lastUserInput", "userInput", "userMessage")
+# Fields that identify the chat: Claude Code and Codex send "session_id", Antigravity "conversationId".
+SESSION_FIELDS = ("session_id", "sessionId", "conversationId")
+DEVKIT_COMMAND = re.compile(r"devkit\.py[\"']?\s+([a-z][a-z-]*)")
+# Commands that change the task. Another chat may still read status, validate, or ask for a takeover.
+OWNER_COMMANDS = {"approve", "request-approval", "self-approve", "baseline", "verify", "evidence",
+                  "complete", "archive", "cancel"}
+MAX_TRACKED_CHANGES = 5000
 # Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
 INTERNAL = re.compile(
     r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm)|\.universal-dev-kit[/\\]+secret|"
@@ -83,6 +90,25 @@ def _context(payload: dict, fallback: Path) -> Path:
 
 def _object(value: object) -> dict:
     return value if isinstance(value, dict) else {}
+
+
+def session_of(payload: dict) -> str | None:
+    for field in SESSION_FIELDS:
+        value = payload.get(field)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _foreign(state: dict, session: str | None) -> bool:
+    """The active task belongs to another chat in this worktree."""
+    owner = state.get("session")
+    return bool(owner and session and owner != session and state.get("phase") not in ("idle", "done"))
+
+
+def _foreign_reason(state: dict) -> str:
+    return (f"Task {state.get('task')} in this repository belongs to another chat. Tell the user, and ask "
+            f"whether to wait for that chat or move the task here with {cli()} takeover {state.get('task')}.")
 
 
 def cli() -> str:
@@ -135,8 +161,9 @@ def _allow(host: str) -> dict:
 def _no_objection(host: str) -> dict:
     """A tool call UDK does not block. Leave the decision to the host's own permission settings.
 
-    Antigravity's "allow" auto-approves the call and skips the user's permission prompts,
-    so UDK answers "ask", which follows the user's "Always Allow" choices.
+    Antigravity's docs disagree on "allow": the docs bundled with IDE 1.107 say it auto-allows the
+    call, the online docs say it defers to the default policy and add "auto_approve" for that.
+    Until real payloads settle it, UDK answers "ask", which follows the user's "Always Allow" choices.
     """
     return {"decision": "ask"} if host == "antigravity" else {}
 
@@ -217,10 +244,21 @@ def _outside_protected(path: Path, root: Path) -> bool:
 
 def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
     allow = _no_objection(host)
-    phase = state["phase"]
+    session = session_of(payload)
     command = _shell_command(host, payload)
+    if command is not None and DEVKIT_COMMAND.search(command) and session and not state.get("session"):
+        try:
+            state = {**state, "session": claim(root, session)}
+        except (WorkflowError, OSError):
+            pass
+    foreign = _foreign(state, session)
+    phase = "idle" if foreign else state["phase"]
     if command is not None:
+        if foreign and any(name in OWNER_COMMANDS for name in DEVKIT_COMMAND.findall(command)):
+            return _deny(host, _foreign_reason(state))
         decision, reason = shell_verdict(command, phase, state.get("kind"))
+        if foreign and decision == "deny":
+            reason = _foreign_reason(state)
         if decision != "allow":
             _audit(root, {"event": "deny", "tamper": decision == "tamper", "tool": _tool_name(host, payload),
                           "command": command[:500], "phase": phase})
@@ -257,6 +295,8 @@ def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
                 path.suffix.lower() == ".md" or path in (spec / "trace.json", spec / ".openspec.yaml")
             ):
                 continue
+        if foreign:
+            return _deny(host, _foreign_reason(state))
         if phase in {"idle", "done"}:
             return _deny(host, "Start a task and have its specification approved before editing product files. "
                                f"Run {cli()} status, then start a Fast Track or OpenSpec task.")
@@ -267,8 +307,101 @@ def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
     return allow
 
 
+def _git_path(root: Path, name: str) -> Path:
+    relative = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--git-path", name],
+                                       stderr=subprocess.DEVNULL).decode().strip()
+    return Path(relative) if Path(relative).is_absolute() else root / relative
+
+
+def _changes(root: Path) -> dict[str, str] | None:
+    """Changed and untracked files with their size and modification time, or None if unknown."""
+    try:
+        output = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--no-renames",
+                                 "--untracked-files=all"], capture_output=True, check=False)
+    except OSError:
+        return None
+    entries = [entry for entry in output.stdout.split(bytes(1)) if len(entry) > 3]
+    if output.returncode or len(entries) > MAX_TRACKED_CHANGES:
+        return None
+    result = {}
+    for entry in entries:
+        name = os.fsdecode(entry[3:])
+        try:
+            info = (root / name).stat()
+            result[name] = f"{info.st_size}:{info.st_mtime_ns}"
+        except OSError:
+            result[name] = "missing"
+    return result
+
+
+def _turn_file(root: Path, session: str | None) -> Path:
+    key = hashlib.sha256((session or "default").encode("utf-8")).hexdigest()[:16]
+    return _git_path(root, f"universal-dev-kit/turns/{key}.json")
+
+
+def remember_turn(root: Path, session: str | None) -> None:
+    """Record the worktree when the user sends a message, so Stop can see what this turn changed."""
+    try:
+        changes = _changes(root)
+        path = _turn_file(root, session)
+        if changes is None:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(changes), encoding="utf-8")
+    except (OSError, subprocess.CalledProcessError):
+        pass
+
+
+def _covered(name: str, root: Path, state: dict, foreign: bool) -> bool:
+    phase = state["phase"]
+    if foreign:
+        return False
+    if phase in ("approved", "verified"):
+        return state.get("kind") not in ("research", "review")
+    if phase != "clarify" or not state.get("spec"):
+        return False
+    path = (root / name).resolve()
+    spec = (root / state["spec"]).resolve()
+    return path == spec or path.is_relative_to(spec) or path == (root / ".universal-dev-kit/checks.json").resolve()
+
+
+def unapproved_changes(root: Path, payload: dict, state: dict) -> list[str]:
+    """Files this turn changed that no approved task covers. Each change is reported once."""
+    session = session_of(payload)
+    try:
+        path = _turn_file(root, session)
+        before = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return []
+    now = _changes(root)
+    if not isinstance(before, dict) or now is None:
+        return []
+    foreign = _foreign(state, session)
+    changed = sorted(name for name, mark in now.items()
+                     if before.get(name) != mark and not _covered(name, root, state, foreign))
+    if changed:
+        try:
+            path.write_text(json.dumps(now), encoding="utf-8")
+        except OSError:
+            pass
+    return changed
+
+
 def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
     allow = _allow(host)
+    changed = unapproved_changes(root, payload, state)
+    if changed:
+        shown = ", ".join(changed[:10]) + (" ..." if len(changed) > 10 else "")
+        _audit(root, {"event": "unapproved-change", "files": changed[:50], "phase": state["phase"]})
+        return {
+            "decision": "continue" if host == "antigravity" else "block",
+            "reason": (f"Universal Dev Kit: these files changed during this turn without an approved task: {shown}. "
+                       "If you changed them, undo the change or start a task and ask for approval. If they are "
+                       "build or test output, suggest adding them to .gitignore. If the user changed them, say so."),
+        }
+    if _foreign(state, session_of(payload)):
+        return allow
     if payload.get("stop_hook_active") or not state.get("needs_verification"):
         return allow
     if host == "antigravity":
@@ -315,7 +448,7 @@ NEXT_STEP = {
 }
 
 
-def _guidance(root: Path | None, host: str | None = None) -> str:
+def _guidance(root: Path | None, host: str | None = None, session: str | None = None) -> str:
     lines = [f"Universal Dev Kit is active. Follow the universal-dev-kit skill. CLI: {cli()} (run it from the repository)."]
     if root is None:
         return lines[0]
@@ -323,15 +456,15 @@ def _guidance(root: Path | None, host: str | None = None) -> str:
         current = status(root)
     except (WorkflowError, OSError):
         current = None
-    if current:
+    if current and _foreign(current, session):
+        lines.append(_foreign_reason(current))
+    elif current:
         task = f" {current['task']}" if current.get("task") else ""
         lines.append(f"Current phase: {current['phase'].upper()}{task}. {NEXT_STEP.get(current['phase'], '')}")
         if current.get("pending_request"):
             pending = current["pending_request"]
-            lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}).")
-            if host == "antigravity":
-                lines.append("This app may not pass the user's reply to UDK. If the request is still pending after "
-                             f"they answer, ask them to run {cli()} approve {current['task']} in the IDE terminal.")
+            lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}). "
+                         "Only a reply made of approval words, such as 'duyệt' or 'đồng ý', confirms it.")
     legacy_runner = KIT.is_relative_to(root) or "versions" in KIT.parts
     if (root / ".universal-dev-kit" / "install.json").is_file() and not legacy_runner:
         lines.append(f"This repository still has a per-project install. Suggest {cli()} migrate . to the user.")
@@ -348,8 +481,8 @@ def _grant_message(result: dict | None) -> str | None:
     if result.get("error"):
         return (f"UDK: the user agreed, but {result['label']} could not be recorded: {result['error']} "
                 "Fix the cause and request it again.")
-    return (f"UDK: the user's message did not confirm {result['label']}; the request was withdrawn. "
-            "Address what they said, then request it again if it is still needed.")
+    return (f"UDK: the user's message is not an approval of {result['label']}, so the request is still pending. "
+            "Treat the message as feedback: answer it, or revise and request approval again. Do not proceed.")
 
 
 def _context_reply(host: str, event: str, text: str) -> dict:
@@ -373,15 +506,19 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     if host == "antigravity" and payload.get("invocationNum", 0) != 0:
         return {}
     grant = None
+    session = session_of(payload)
     text = user_message(host, payload)
+    if root is not None:
+        remember_turn(root, session)
     if root is not None and text is not None:
-        # Without the user's text the pending request stays as it is: it is neither granted nor withdrawn.
+        # Without the user's text the pending request stays as it is.
         try:
-            grant = grant_from_prompt(root, text, host)
+            grant = grant_from_prompt(root, text, host, session)
         except (WorkflowError, OSError):
             grant = None
     message = _grant_message(grant)
-    text = _guidance(root, host) if not message else message + " " + _guidance(root, host)
+    guidance = _guidance(root, host, session)
+    text = guidance if not message else message + " " + guidance
     return _context_reply(host, "prompt", text)
 
 
@@ -416,7 +553,7 @@ def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
     if event == "prompt":
         return _prompt(host, root, payload)
     if event == "session-start":
-        return _context_reply(host, event, _guidance(root, host)) if root is not None else {}
+        return _context_reply(host, event, _guidance(root, host, session_of(payload))) if root is not None else {}
     if event == "pre-tool-use" and root is None:
         return _no_objection(host)
     if root is None:
