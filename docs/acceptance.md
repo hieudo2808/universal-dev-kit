@@ -39,7 +39,20 @@ planned after the repository is published.
 |---|---|
 | Claude app (Code) | A real session following the skill end to end, and whether a message from another session is filtered as relayed. |
 | Codex app | Hook trust prompts for `~/.codex/hooks.json`, the exact shell tool names, and the `prompt` field in `UserPromptSubmit`. |
-| Antigravity IDE | Whether `PreInvocation` carries the user's message (needed for chat approval) and its shell tool payload. A logging hook will be installed briefly to check. |
+| Antigravity IDE | Whether `PreInvocation` carries the user's message (the official hook docs list none, so chat approval may need the terminal fallback), and whether answering `ask` keeps the user's usual permission flow. A logging hook will be installed briefly to check. |
+
+## Hook latency (Windows, this machine)
+
+Measured per `PreToolUse` call on a 200-file repository with no active task. Starting a bare
+Python process takes about 0.13 s here.
+
+| Path | Before | After |
+|---|---|---|
+| `devkit.py hook` (install-user) | 0.86 s | about 0.37 s |
+| `hooks/udk-hook.js` (plugin) | 1.22 s | about 0.45 s |
+
+The hook path now skips argparse and the rest of the CLI, and the plugin launcher no longer
+probes the Python version before every call.
 
 ## Checklist per app
 

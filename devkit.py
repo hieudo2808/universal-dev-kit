@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """One local entrypoint for the Universal Dev Kit."""
 
-import argparse
-import hashlib
-import json
-import os
-import shutil
-import subprocess
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
+
+if __name__ == "__main__" and sys.argv[1:2] == ["hook"]:
+    # Hooks run on every tool call: skip argparse and the rest of the CLI.
+    from udk import hookcli
+
+    raise SystemExit(hookcli.main(sys.argv[2:]))
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 from udk import adapters, archive, bootstrap, catalog, consent, hooks, policy, registry, routes, spec, userlevel, workflow
 
@@ -348,20 +355,12 @@ def _capability_command(args: argparse.Namespace) -> dict:
 
 
 def _hook(args: argparse.Namespace) -> None:
-    try:
-        stream = getattr(sys.stdin, "buffer", None)  # Per-project bootstraps replay stdin as text.
-        raw = stream.read().decode("utf-8-sig") if stream else sys.stdin.read().lstrip("\ufeff")
-        payload = json.loads(raw or "{}")
-    except (UnicodeDecodeError, ValueError):
-        payload = None
-    try:
-        where = args.project or hooks._context(payload if isinstance(payload, dict) else {}, Path.cwd())
-        reply = hooks.handle(args.host, args.event, hooks.repository(Path(where)), payload)
-    except Exception as error:  # A hook must answer; an edit check that crashed denies the edit.
-        print(f"Universal Dev Kit hook error: {error!r}", file=sys.stderr)
-        reason = f"Universal Dev Kit could not check this action: {error}"
-        reply = hooks._deny(args.host, reason) if args.event == "pre-tool-use" else {}
-    _json(reply)
+    from udk import hookcli
+
+    argv = ["--host", args.host, "--event", args.event]
+    if args.project:
+        argv += ["--project", str(args.project)]
+    hookcli.main(argv)
 
 
 def _config(args: argparse.Namespace) -> None:

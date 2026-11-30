@@ -22,16 +22,11 @@ function deny(reason) {
   process.exit(0);
 }
 
-function python() {
-  // The Windows Store "python3" alias exits with an error, so prefer python and py there.
-  const names = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
-  for (const name of names) {
-    const probe = spawnSync(name, ['-c', 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'], {
-      stdio: 'ignore', windowsHide: true, timeout: 10000,
-    });
-    if (!probe.error && probe.status === 0) return name;
-  }
-  return null;
+function run(name) {
+  return spawnSync(name, ['-B', devkit, 'hook', '--host', host, '--event', event], {
+    input, encoding: 'utf8', windowsHide: true, timeout: 55000, maxBuffer: 16 * 1024 * 1024,
+    env: { ...process.env, PYTHONUTF8: '1' },
+  });
 }
 
 let input = '';
@@ -40,12 +35,17 @@ try {
 } catch (error) {
   input = '';
 }
-const interpreter = python();
-if (!interpreter) deny('Universal Dev Kit needs Python 3.10+ on PATH to check this action.');
-const result = spawnSync(interpreter, ['-B', devkit, 'hook', '--host', host, '--event', event], {
-  input, encoding: 'utf8', windowsHide: true, timeout: 55000, maxBuffer: 16 * 1024 * 1024,
-  env: { ...process.env, PYTHONUTF8: '1' },
-});
+// Run the hook with the first interpreter that exists. No separate version probe: it would add a
+// process start to every tool call. The Windows Store "python3" alias exits with 9009, so skip it.
+const names = process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python'];
+let result = null;
+for (const name of names) {
+  result = run(name);
+  const missing = (result.error && result.error.code === 'ENOENT') || result.status === 9009;
+  if (!missing) break;
+  result = null;
+}
+if (!result) deny('Universal Dev Kit needs Python 3.10+ on PATH to check this action.');
 if (result.stderr) process.stderr.write(result.stderr);
 if (result.error || result.status !== 0) {
   deny(`Universal Dev Kit hook failed (${result.error ? result.error.message : 'exit ' + result.status}).`);

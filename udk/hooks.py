@@ -36,9 +36,11 @@ PROTECTED = (
 SHELL_TOOLS = {
     "claude": {"Bash", "PowerShell"},
     "codex": {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command"},
-    "antigravity": set(),
+    "antigravity": {"run_command"},
 }
-READ_TOOLS = {"Read"}
+# Fields that may carry the user's own message. Claude Code and Codex send "prompt". Antigravity's
+# documented PreInvocation payload has none, so chat approval there waits for a field to appear.
+PROMPT_FIELDS = ("prompt", "lastUserInput", "userInput", "userMessage")
 # Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
 INTERNAL = re.compile(
     r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm)|\.universal-dev-kit[/\\]+secret|"
@@ -126,14 +128,34 @@ def _deny(host: str, reason: str) -> dict:
 
 
 def _allow(host: str) -> dict:
+    """Let a Stop or another non-gating event proceed."""
     return {"decision": "allow"} if host == "antigravity" else {}
 
 
+def _no_objection(host: str) -> dict:
+    """A tool call UDK does not block. Leave the decision to the host's own permission settings.
+
+    Antigravity's "allow" auto-approves the call and skips the user's permission prompts,
+    so UDK answers "ask", which follows the user's "Always Allow" choices.
+    """
+    return {"decision": "ask"} if host == "antigravity" else {}
+
+
+def _tool_name(host: str, payload: dict) -> object:
+    if host == "antigravity":
+        return _object(payload.get("toolCall")).get("name")
+    return payload.get("tool_name")
+
+
 def _shell_command(host: str, payload: dict) -> str | None:
-    if payload.get("tool_name") not in SHELL_TOOLS.get(host, ()):
+    if _tool_name(host, payload) not in SHELL_TOOLS.get(host, ()):
         return None
-    details = _object(payload.get("tool_input"))
-    command = details.get("command", details.get("cmd"))
+    if host == "antigravity":
+        details = _object(_object(payload.get("toolCall")).get("args"))
+        command = details.get("CommandLine", details.get("command"))
+    else:
+        details = _object(payload.get("tool_input"))
+        command = details.get("command", details.get("cmd"))
     if isinstance(command, list):
         command = " ".join(str(part) for part in command)
     if not isinstance(command, str):
@@ -194,15 +216,18 @@ def _outside_protected(path: Path, root: Path) -> bool:
 
 
 def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
-    allow = _allow(host)
+    allow = _no_objection(host)
     phase = state["phase"]
     command = _shell_command(host, payload)
     if command is not None:
         decision, reason = shell_verdict(command, phase, state.get("kind"))
         if decision != "allow":
-            _audit(root, {"event": "deny", "tamper": decision == "tamper", "tool": payload.get("tool_name"),
+            _audit(root, {"event": "deny", "tamper": decision == "tamper", "tool": _tool_name(host, payload),
                           "command": command[:500], "phase": phase})
             return _deny(host, reason)
+        if host == "antigravity":  # Its PostToolUse payload does not name the tool, so audit here.
+            _audit(root, {"event": "shell", "tool": _tool_name(host, payload), "command": command[:500],
+                          "phase": phase})
         return allow
     paths = _paths(host, payload, root)
     spec = (root / state["spec"]).resolve() if state.get("spec") else None
@@ -290,7 +315,7 @@ NEXT_STEP = {
 }
 
 
-def _guidance(root: Path | None) -> str:
+def _guidance(root: Path | None, host: str | None = None) -> str:
     lines = [f"Universal Dev Kit is active. Follow the universal-dev-kit skill. CLI: {cli()} (run it from the repository)."]
     if root is None:
         return lines[0]
@@ -304,6 +329,9 @@ def _guidance(root: Path | None) -> str:
         if current.get("pending_request"):
             pending = current["pending_request"]
             lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}).")
+            if host == "antigravity":
+                lines.append("This app may not pass the user's reply to UDK. If the request is still pending after "
+                             f"they answer, ask them to run {cli()} approve {current['task']} in the IDE terminal.")
     legacy_runner = KIT.is_relative_to(root) or "versions" in KIT.parts
     if (root / ".universal-dev-kit" / "install.json").is_file() and not legacy_runner:
         lines.append(f"This repository still has a per-project install. Suggest {cli()} migrate . to the user.")
@@ -326,22 +354,34 @@ def _grant_message(result: dict | None) -> str | None:
 
 def _context_reply(host: str, event: str, text: str) -> dict:
     if host == "antigravity":
-        return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+        return {"injectSteps": [{"ephemeralMessage": text}]}
     name = "SessionStart" if event == "session-start" else "UserPromptSubmit"
     return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
 
 
+def user_message(host: str, payload: dict) -> str | None:
+    """The user's own text for this turn, or None when the host did not send it."""
+    if host == "antigravity" and payload.get("invocationNum", 0) != 0:
+        return None  # Later model calls in the same turn repeat the turn's input; only the first counts.
+    for field in PROMPT_FIELDS:
+        if isinstance(payload.get(field), str):
+            return payload[field]
+    return None
+
+
 def _prompt(host: str, root: Path | None, payload: dict) -> dict:
+    if host == "antigravity" and payload.get("invocationNum", 0) != 0:
+        return {}
     grant = None
-    if root is not None:
+    text = user_message(host, payload)
+    if root is not None and text is not None:
+        # Without the user's text the pending request stays as it is: it is neither granted nor withdrawn.
         try:
-            grant = grant_from_prompt(root, payload.get("prompt"), host)
+            grant = grant_from_prompt(root, text, host)
         except (WorkflowError, OSError):
             grant = None
-    if host == "antigravity" and payload.get("invocationNum", 0) != 0 and not grant:
-        return {}
     message = _grant_message(grant)
-    text = _guidance(root) if not message else message + " " + _guidance(root)
+    text = _guidance(root, host) if not message else message + " " + _guidance(root, host)
     return _context_reply(host, "prompt", text)
 
 
@@ -352,7 +392,8 @@ def _post_tool_use(host: str, root: Path, payload: dict) -> dict:
             phase = status(root)["phase"]
         except WorkflowError:
             phase = "unknown"
-        _audit(root, {"event": "shell", "tool": payload.get("tool_name"), "command": command[:500], "phase": phase})
+        _audit(root, {"event": "shell", "tool": _tool_name(host, payload), "command": command[:500],
+                      "phase": phase})
     return {}
 
 
@@ -375,15 +416,9 @@ def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
     if event == "prompt":
         return _prompt(host, root, payload)
     if event == "session-start":
-        return _context_reply(host, event, _guidance(root)) if root is not None else {}
-    if event == "pre-tool-use":
-        if payload.get("tool_name") in READ_TOOLS:
-            paths = _paths("claude", payload, root or Path.cwd())
-            if any(path == consent.home() / "secret" for path in paths):
-                return _deny(host, "The consent key is private to the user.")
-            return {}
-        if root is None:
-            return _allow(host)
+        return _context_reply(host, event, _guidance(root, host)) if root is not None else {}
+    if event == "pre-tool-use" and root is None:
+        return _no_objection(host)
     if root is None:
         return _allow(host) if host == "antigravity" else {}
     if event == "post-tool-use":

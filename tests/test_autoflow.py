@@ -252,6 +252,72 @@ class VerifyCommitTests(Repository):
         self.assertIn("VERIFIED", passed.stdout)
 
 
+class AntigravityTests(Repository):
+    def payload(self, **extra):
+        return {"workspacePaths": [str(self.root)], **extra}
+
+    def shell(self, command):
+        return self.payload(toolCall={"name": "run_command", "args": {"CommandLine": command}})
+
+    def test_shell_gate_and_no_auto_allow(self):
+        root = hooks.repository(self.root)
+        self.assertEqual(hooks.handle("antigravity", "pre-tool-use", root, self.shell("echo x > app.txt"))["decision"],
+                         "deny")
+        self.assertEqual(hooks.handle("antigravity", "pre-tool-use", root, self.shell("git status"))["decision"], "ask")
+        self.assertEqual(hooks.handle("antigravity", "pre-tool-use", None, self.shell("echo x > a"))["decision"], "ask")
+        tamper = self.shell("python -c \"import udk\"")
+        self.change()
+        hooks.handle("antigravity", "pre-tool-use", root, tamper)
+        self.assertEqual(len(workflow.tamper_events(self.root)), 1)
+
+    def test_prompt_needs_the_users_text_on_the_first_invocation(self):
+        self.change()
+        workflow.request_approval(self.root, "task")
+        reply = hooks.handle("antigravity", "prompt", self.root, self.payload(invocationNum=0))
+        self.assertIn("ephemeralMessage", reply["injectSteps"][0])
+        self.assertIn("IDE terminal", reply["injectSteps"][0]["ephemeralMessage"])
+        self.assertIsNotNone(workflow.status(self.root)["pending_request"])  # Not withdrawn without the text.
+        self.assertEqual(hooks.handle("antigravity", "prompt", self.root,
+                                      self.payload(invocationNum=1, lastUserInput="duyệt")), {})
+        self.assertEqual(workflow.status(self.root)["phase"], "clarify")
+        hooks.handle("antigravity", "prompt", self.root, self.payload(invocationNum=0, lastUserInput="duyệt"))
+        self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+
+    def test_claude_prompt_without_text_keeps_the_request(self):
+        self.change()
+        workflow.request_approval(self.root, "task")
+        hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root)})
+        self.assertIsNotNone(workflow.status(self.root)["pending_request"])
+
+
+@unittest.skipUnless(os.name == "nt", "Checks how cmd.exe and PowerShell run the generated commands")
+class WindowsCommandTests(unittest.TestCase):
+    def run_shell(self, shell, command, cwd, payload):
+        argv = ["cmd", "/c", command] if shell == "cmd" else ["powershell", "-NoProfile", "-Command", command]
+        return subprocess.run(argv, cwd=cwd, input=payload, capture_output=True, text=True, encoding="utf-8")
+
+    def test_generated_commands_run_under_cmd_and_powershell(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary, "home")
+            project = Path(temporary, "repo")
+            project.mkdir()
+            git(project, "init", "-q")
+            userlevel.install(KIT, ("codex", "antigravity"), home=home)
+            codex = json.loads((home / ".codex/hooks.json").read_text())["hooks"]["SessionStart"][0]["hooks"][0]
+            plugin = home / ".gemini/config/plugins/universal-dev-kit"
+            antigravity = json.loads((plugin / "hooks.json").read_text())["universal-dev-kit"]["PreInvocation"][0]
+            payload = json.dumps({"cwd": str(project), "workspacePaths": [str(project)], "invocationNum": 0})
+            for shell in ("cmd", "powershell"):
+                with self.subTest(shell=shell, host="codex"):
+                    result = self.run_shell(shell, codex["commandWindows"], project, payload)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Universal Dev Kit", result.stdout)
+                with self.subTest(shell=shell, host="antigravity"):
+                    result = self.run_shell(shell, antigravity["commandWindows"], plugin, payload)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("ephemeralMessage", result.stdout)
+
+
 class HookTests(Repository):
     def test_outside_git_everything_is_allowed(self):
         payload = {"tool_name": "Write", "tool_input": {"file_path": "x.txt"}}
@@ -402,9 +468,19 @@ class InstallTests(unittest.TestCase):
             plugin = home / ".gemini/config/plugins/universal-dev-kit"
             events = json.loads((plugin / "hooks.json").read_text())["universal-dev-kit"]
             self.assertEqual(set(events), {"PreInvocation", "PreToolUse", "Stop"})
-            self.assertIn("--host antigravity", json.dumps(events))
-            self.assertIn("universal-dev-kit", (home / ".gemini/GEMINI.md").read_text())
+            self.assertIn("run_command", events["PreToolUse"][0]["matcher"])
+            self.assertEqual(events["PreInvocation"][0]["commandWindows"], "python udk_hook.py prompt")
+            self.assertIn("--host', 'antigravity'", (plugin / "udk_hook.py").read_text())
+            self.assertTrue((plugin / "rules/universal-dev-kit.md").is_file())
+            self.assertTrue((plugin / "skills/universal-dev-kit/SKILL.md").is_file())
+            self.assertFalse((home / ".gemini/GEMINI.md").exists())
             self.assertIn("SKILL.md", (home / ".agents/skills/universal-dev-kit/SKILL.md").read_text())
+            for document in (claude, hooks_doc):
+                for groups in document["hooks"].values():
+                    for handler in (h for group in groups for h in group.get("hooks", [])):
+                        for key in ("command", "commandWindows"):
+                            if key in handler and handler[key] != "mine":
+                                self.assertFalse(handler[key].startswith('"'), handler[key])
 
             userlevel.install(KIT, userlevel.HOSTS, remove=True, home=home)
             hooks_doc = json.loads((home / ".codex/hooks.json").read_text())

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"require(require('path').join(process.env.CLAUDE_PLUGIN_ROOT.split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude session-start",
+            "command": "node -e \"require(require('path').join((process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||process.env.CODEX_PLUGIN_ROOT).split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude session-start",
             "timeout": 60
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"require(require('path').join(process.env.CLAUDE_PLUGIN_ROOT.split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude prompt",
+            "command": "node -e \"require(require('path').join((process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||process.env.CODEX_PLUGIN_ROOT).split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude prompt",
             "timeout": 60
           }
         ]
@@ -29,7 +29,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"require(require('path').join(process.env.CLAUDE_PLUGIN_ROOT.split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude pre-tool-use",
+            "command": "node -e \"require(require('path').join((process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||process.env.CODEX_PLUGIN_ROOT).split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude pre-tool-use",
             "timeout": 60
           }
         ]
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"require(require('path').join(process.env.CLAUDE_PLUGIN_ROOT.split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude post-tool-use",
+            "command": "node -e \"require(require('path').join((process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||process.env.CODEX_PLUGIN_ROOT).split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude post-tool-use",
             "timeout": 60
           }
         ]
@@ -52,7 +52,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node -e \"require(require('path').join(process.env.CLAUDE_PLUGIN_ROOT.split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude stop",
+            "command": "node -e \"require(require('path').join((process.env.CLAUDE_PLUGIN_ROOT||process.env.PLUGIN_ROOT||process.env.CODEX_PLUGIN_ROOT).split(String.fromCharCode(92)).join('/'), 'hooks/udk-hook.js'))\" claude stop",
             "timeout": 60
           }
         ]

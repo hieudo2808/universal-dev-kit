@@ -4,7 +4,11 @@
 |---|---|---|---|
 | claude (Claude app, Code tab) | ~/.claude/settings.json | ~/.claude/rules/universal-dev-kit.md | ~/.agents/skills/universal-dev-kit |
 | codex (Codex app) | ~/.codex/hooks.json, [features] hooks in config.toml | block in ~/.codex/AGENTS.md and ~/.agents/AGENTS.md | ~/.agents/skills/universal-dev-kit |
-| antigravity (Antigravity IDE) | ~/.gemini/config/plugins/universal-dev-kit/ | block in ~/.gemini/GEMINI.md | ~/.agents/skills/universal-dev-kit |
+| antigravity (Antigravity IDE) | plugin ~/.gemini/config/plugins/universal-dev-kit/ | the plugin's rules/ | the plugin's skills/ |
+
+Hook commands start with a bare interpreter name and never with a quoted path: cmd /c and
+PowerShell both reject a command whose first token is quoted. Antigravity runs hooks from the
+plugin folder, so its commands reference a launcher there and need no path at all.
 
 Every entry is marked as managed and ``remove=True`` takes it out again, leaving the user's own
 entries untouched. The plugins in this repository (.claude-plugin/, .codex-plugin/) are the
@@ -14,12 +18,12 @@ alternative for Claude and Codex once the repository is published; do not enable
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
-import sys
 from pathlib import Path
 
-MARKER = "devkit.py\" hook --host"
+MARKER = re.compile(r'devkit\.py"?\s+hook\s+--host\b')  # Current and earlier command forms.
 BLOCK_START = "<!-- universal-dev-kit:begin -->"
 BLOCK_END = "<!-- universal-dev-kit:end -->"
 MANAGED_RULE = "<!-- universal-dev-kit: managed file, remove with install-user --remove -->"
@@ -41,7 +45,9 @@ EVENTS = {
         "Stop": (None, "stop"),
     },
 }
-ANTIGRAVITY_EDITS = "^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$"
+ANTIGRAVITY_TOOLS = ("^(write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file|"
+                     "run_command)$")
+ANTIGRAVITY_LAUNCHER = "udk_hook.py"
 HOSTS = ("claude", "codex", "antigravity")
 
 
@@ -49,8 +55,33 @@ class UserLevelError(Exception):
     """A user-level configuration file could not be updated safely."""
 
 
-def _command(kit: Path, host: str, event: str) -> str:
-    return f'"{Path(sys.executable).as_posix()}" "{(kit / "devkit.py").as_posix()}" hook --host {host} --event {event}'
+def _short_path(path: Path) -> str:
+    """The Windows 8.3 form of a path, which has no spaces, or the path unchanged."""
+    if os.name != "nt":
+        return str(path)
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(1024)
+    size = ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer))
+    return buffer.value if 0 < size < len(buffer) else str(path)
+
+
+def _path_arg(path: Path, windows: bool) -> str:
+    # cmd /c mangles quotes once a host escapes the command as one argument, so avoid them on Windows.
+    text = path.as_posix()
+    if not re.search(r"\s", text):
+        return text
+    if windows and os.name == "nt":
+        short = _short_path(path).replace("\\", "/")
+        if not re.search(r"\s", short):
+            return short
+    return f'"{text}"'
+
+
+def _command(kit: Path, host: str, event: str, *, windows: bool | None = None) -> str:
+    windows = os.name == "nt" if windows is None else windows
+    interpreter = "python" if windows else "python3"
+    return f"{interpreter} {_path_arg(kit / 'devkit.py', windows)} hook --host {host} --event {event}"
 
 
 def _load(path: Path) -> dict:
@@ -83,16 +114,16 @@ def _hooks(document: dict, kit: Path, host: str, remove: bool) -> dict:
             handlers = entry.get("hooks") if isinstance(entry, dict) else None
             if isinstance(handlers, list):
                 handlers = [handler for handler in handlers
-                            if not (isinstance(handler, dict) and MARKER in str(handler.get("command", "")))]
+                            if not (isinstance(handler, dict) and MARKER.search(str(handler.get("command", ""))))]
                 if not handlers:
                     continue
                 entry = {**entry, "hooks": handlers}
             kept.append(entry)
         if not remove:
-            command = _command(kit, host, name)
-            handler = {"type": "command", "command": command, "timeout": 60}
+            handler = {"type": "command", "command": _command(kit, host, name), "timeout": 60}
             if host == "codex":
-                handler["commandWindows"] = command
+                handler["command"] = _command(kit, host, name, windows=False)
+                handler["commandWindows"] = _command(kit, host, name, windows=True)
             entry = {"hooks": [handler]}
             if matcher:
                 entry["matcher"] = matcher
@@ -149,26 +180,44 @@ def _skill(kit: Path) -> str:
             f"{_pointer(kit)}\n")
 
 
+def _launcher(kit: Path) -> str:
+    """A launcher inside the plugin folder, so Antigravity's hook commands carry no paths or quotes."""
+    return ("# Universal Dev Kit hook launcher for Antigravity, written by install-user.\n"
+            "import runpy, sys\n"
+            f"KIT = {str(kit)!r}\n"
+            "sys.path.insert(0, KIT)\n"
+            "sys.dont_write_bytecode = True\n"
+            "sys.argv = [KIT + '/devkit.py', 'hook', '--host', 'antigravity', '--event', sys.argv[1]]\n"
+            "runpy.run_path(KIT + '/devkit.py', run_name='__main__')\n")
+
+
 def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
+    """A plugin in Antigravity's global customization root with hooks, rules, and the skill."""
     if remove:
         if (folder / "plugin.json").is_file() and _load(folder / "plugin.json").get("name") == PLUGIN:
             shutil.rmtree(folder)
         return
+    if folder.exists() and _load(folder / "plugin.json").get("name") not in (None, PLUGIN):
+        raise UserLevelError(f"{folder} belongs to another plugin.")
     folder.mkdir(parents=True, exist_ok=True)
-    _save(folder / "plugin.json", {"name": PLUGIN, "version": "2.0.0", "disabled": False,
-                                   "description": "Universal Dev Kit: spec-first workflow with approval in chat."})
+    _save(folder / "plugin.json", {"name": PLUGIN})
+    (folder / ANTIGRAVITY_LAUNCHER).write_text(_launcher(kit), encoding="utf-8")
 
     def handler(event: str) -> dict:
-        command = _command(kit, "antigravity", event)
-        return {"type": "command", "command": command, "commandWindows": command, "timeout": 60}
+        return {"type": "command", "command": f"python3 {ANTIGRAVITY_LAUNCHER} {event}",
+                "commandWindows": f"python {ANTIGRAVITY_LAUNCHER} {event}", "timeout": 60}
 
-    events = {
+    _save(folder / "hooks.json", {PLUGIN: {
         "PreInvocation": [handler("prompt")],
-        "PreToolUse": [{"matcher": ANTIGRAVITY_EDITS, "hooks": [handler("pre-tool-use")]}],
+        "PreToolUse": [{"matcher": ANTIGRAVITY_TOOLS, "hooks": [handler("pre-tool-use")]}],
         "Stop": [handler("stop")],
-    }
-    _save(folder / "hooks.json", {PLUGIN: events})
-    _save(folder / "hooks" / "hooks.json", {"hooks": events})
+    }})
+    rules = folder / "rules"
+    rules.mkdir(exist_ok=True)
+    (rules / "universal-dev-kit.md").write_text(f"# Universal Dev Kit\n\n- {_pointer(kit)}\n", encoding="utf-8")
+    skill = folder / "skills" / PLUGIN
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text(_skill(kit), encoding="utf-8")
 
 
 def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Path | None = None) -> dict:
@@ -205,7 +254,7 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
             folder = home / ".gemini" / "config" / "plugins" / PLUGIN
             _antigravity(kit, folder, remove)
             files.append(str(folder))
-            if _block(home / ".gemini" / "GEMINI.md", pointer):
+            if _block(home / ".gemini" / "GEMINI.md", None):  # Earlier versions wrote a block there.
                 files.append(str(home / ".gemini" / "GEMINI.md"))
         changed[host] = files
     skill = home / ".agents" / "skills" / PLUGIN / "SKILL.md"

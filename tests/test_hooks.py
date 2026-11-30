@@ -17,7 +17,8 @@ class HookTests(unittest.TestCase):
     def assert_decision(self, host, payload, expected, **state):
         response = hooks._pre_tool_use(host, self.root, payload, {**self.state, **state})
         decision = response.get("decision") or response.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
-        self.assertEqual(decision, expected)
+        # Antigravity answers "ask" for calls UDK does not block, deferring to the user's own permissions.
+        self.assertEqual("allow" if decision == "ask" else decision, expected)
 
     def test_codex_patch_reports_all_paths_including_moves_and_crlf(self):
         for newline in ("\n", "\r\n"):
@@ -86,7 +87,7 @@ class HookTests(unittest.TestCase):
             self.assertIn("devkit.py status", reply["additionalContext"])
             self.assertNotIn(payload["prompt"], reply["additionalContext"])
         reply = hooks.handle("antigravity", "prompt", self.root, payload)
-        self.assertIn("devkit.py status", reply["injectSteps"][0]["systemMessage"]["systemMessage"])
+        self.assertIn("devkit.py status", reply["injectSteps"][0]["ephemeralMessage"])
         self.assertEqual(hooks.handle("antigravity", "prompt", self.root, {"invocationNum": 1}), {})
         self.assertEqual(list(self.root.iterdir()), [])
 

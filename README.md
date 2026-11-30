@@ -23,9 +23,12 @@ bạn giữ nguyên.
 |---|---|---|
 | Claude app (Code) | `~/.claude/settings.json` | `~/.claude/rules/universal-dev-kit.md` |
 | Codex app | `~/.codex/hooks.json`, `[features] hooks = true` trong `~/.codex/config.toml` | khối trong `~/.codex/AGENTS.md` và `~/.agents/AGENTS.md` |
-| Antigravity IDE | plugin `~/.gemini/config/plugins/universal-dev-kit/` | khối trong `~/.gemini/GEMINI.md` |
+| Antigravity IDE | plugin `~/.gemini/config/plugins/universal-dev-kit/` (gồm `hooks.json`, `rules/`, `skills/`) | `rules/` của plugin |
 
-Skill dùng chung nằm ở `~/.agents/skills/universal-dev-kit`. Sau khi cài, khởi
+Claude và Codex dùng skill chung ở `~/.agents/skills/universal-dev-kit`; Antigravity
+không đọc thư mục đó nên plugin mang theo skill riêng. Lệnh hook bắt đầu bằng
+`python` không nháy và không có dấu nháy nào trên Windows, vì `cmd /c` và
+PowerShell không chạy được lệnh có token đầu bị bọc nháy. Sau khi cài, khởi
 động lại từng app và trust hook khi app hỏi (Codex và Antigravity hỏi riêng cho
 hook mới). Tắt UDK cho chính repo của kit nếu bạn sửa nó:
 `python devkit.py config --disable-repo .`
@@ -88,6 +91,8 @@ adapter cấp project, giữ nguyên spec, trạng thái và `checks.json`.
   luôn bị chặn và ghi vào `.git/universal-dev-kit/audit.jsonl`. Có ghi nhận như vậy
   trong task thì `complete` đòi bạn xác nhận trong chat.
 - State bị sửa tay sẽ mất chữ ký và quay về pha chờ duyệt.
+- Trên Antigravity, thao tác UDK không chặn được trả `ask` chứ không phải `allow`,
+  để quyền hỏi của chính Antigravity vẫn áp dụng.
 - Lời duyệt chỉ được tính khi tin nhắn ngắn (≤200 ký tự) và không có dấu hiệu
   được chèn bởi session khác, tác vụ tự động hay hệ thống. Đây là heuristic.
 - Đây là **chặn lối thông thường cộng phát hiện**, không phải sandbox: một tiến
