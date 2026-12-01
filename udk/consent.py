@@ -91,6 +91,8 @@ def _words(text: str) -> list[str]:
 
 PHRASES = sorted({tuple(item.split()) for item in AGREE + FILLER}, key=len, reverse=True)
 MAX_REPLY = 80
+# Notes the host app adds to the user's message (for example "a session finished a turn").
+HOST_NOTE = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
 
 def affirmative(prompt: object, code: str | None = None) -> bool:
@@ -99,8 +101,12 @@ def affirmative(prompt: object, code: str | None = None) -> bool:
     "duyet", "ok duyet nhe", or "dong y K3F9A2" count. "Minh se duyet sau", "duyet phan nao?",
     "khong duyet", and anything containing a question mark do not: any word outside the fixed
     vocabulary makes the message something other than an approval. A code, when given, must match.
+    Notes the host adds are removed first; their own text never counts as the reply.
     """
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_REPLY or "?" in prompt:
+    if not isinstance(prompt, str):
+        return False
+    prompt = HOST_NOTE.sub(" ", prompt)
+    if not prompt.strip() or len(prompt.strip()) > MAX_REPLY or "?" in prompt:
         return False
     words = _words(prompt)
     agreed = False

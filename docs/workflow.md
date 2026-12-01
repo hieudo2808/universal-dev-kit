@@ -166,7 +166,20 @@ dừng, nếu vẫn còn thay đổi như vậy, lần dừng đó bị chặn m
 Các file quy trình (`openspec/`, `fast-track/`, `.universal-dev-kit/checks.json`)
 không bị báo. Cách này không cần biết công cụ hay lệnh nào gây ra thay đổi, nên
 UDK không còn đoán cú pháp lệnh shell; trước khi chạy, lệnh shell chỉ bị chặn khi
-chạm vào nội bộ UDK.
+import module của UDK, chạm vào state, khoá, audit log hay gọi thẳng `devkit.py hook`.
+Lệnh chỉ nhắc tới đường dẫn file mã của kit (ví dụ `grep … udk/hooks.py`) không bị chặn.
+
+Hai quy tắc giữ cho mỗi chat chỉ nghe về việc của mình:
+
+- Repo có task đang thuộc chat khác bị bỏ qua trong kiểm tra của chat này. Chat sở
+  hữu tự kiểm tra trong các lượt của nó, nên không thay đổi nào bị bỏ sót.
+- Một file đã được task được duyệt bao phủ ở một bước thì vẫn tính là đã duyệt tới
+  hết lượt, kể cả khi task được `archive` hay huỷ trong lượt đó. File bị sửa tiếp
+  sau đó thì được báo lại.
+
+Ghi chú do app thêm vào tin nhắn (khối `<system-reminder>`, ví dụ "một session vừa
+xong một lượt") được bỏ đi trước khi so khớp lời duyệt; chữ nằm trong ghi chú không
+bao giờ được tính là lời của người dùng.
 
 State bị sửa tay mất chữ ký và quay về Clarify. Chữ ký không ngăn được một
 tiến trình chạy code tuỳ ý với quyền người dùng; kiểm tra sau mỗi bước và

@@ -47,7 +47,7 @@ OWNER_COMMANDS = {"approve", "request-approval", "self-approve", "baseline", "ve
 # Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
 INTERNAL = re.compile(
     r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm|turns)|\.universal-dev-kit[/\\]+secret|"
-    r"\bUDK_HOME\b|\bfrom\s+udk\b|\bimport\s+udk\b|\budk[./\\](?:workflow|consent|hooks|bootstrap)\b|"
+    r"\bUDK_HOME\b|\bfrom\s+udk\b|\bimport\s+udk\b|\budk\.(?:workflow|consent|hooks|hookcli|bootstrap|userlevel)\b|"
     r"grant_from_prompt|devkit\.py[\"']?\s+hook\b|runpy|importlib",
     re.IGNORECASE,
 )
@@ -344,9 +344,18 @@ def _check(place: Path, payload: dict, *, stop: bool) -> tuple[list[str], dict]:
     if not isinstance(record, dict) or now is None:
         return [], {}
     state = _state(place)
-    foreign = _foreign(state, session)
-    pending = {name: mark for name, mark in _changed(place, record, now).items()
-               if not _covered(name, place, state, foreign)}
+    if _foreign(state, session):
+        return [], state  # Another chat owns the task here; its own checks cover these changes.
+    approved = record.get("approved", {})
+    pending, newly = {}, {}
+    for name, mark in _changed(place, record, now).items():
+        if approved.get(name) == mark or (name in approved and mark.startswith("commit:")):
+            continue  # Approved earlier in this turn and unchanged since (or committed as approved).
+        if _covered(name, place, state, False):
+            newly[name] = mark
+        else:
+            pending[name] = mark
+    record["approved"] = {**approved, **newly}
     if stop:
         key = [[name, mark] for name, mark in sorted(pending.items())]  # JSON keeps pairs as lists.
         report = sorted(pending) if pending and record.get("stopped") != key else []
@@ -355,7 +364,7 @@ def _check(place: Path, payload: dict, *, stop: bool) -> tuple[list[str], dict]:
         reported = record.get("reported", {})
         report = sorted(name for name, mark in pending.items() if reported.get(name) != mark)
         record["reported"] = {**reported, **pending}
-    if report:
+    if report or newly:
         try:
             path.write_text(json.dumps(record), encoding="utf-8")
         except OSError:
@@ -397,8 +406,10 @@ def _outside_protected(path: Path, root: Path | None) -> bool:
     """Files outside the repository that hold the user's consent or hook setup."""
     guarded = [consent.home(), Path.home() / ".codex" / "hooks.json", Path.home() / ".codex" / "config.toml",
                Path.home() / ".claude" / "settings.json", Path.home() / ".gemini" / "config" / "plugins"]
-    if root is None or (not root.is_relative_to(KIT) and not KIT.is_relative_to(root)):
-        guarded.append(KIT)
+    own = bootstrap.find_repository(path)
+    developing_kit = own is not None and own.resolve() == KIT and bootstrap.disabled(KIT)
+    if not developing_kit and (root is None or (not root.is_relative_to(KIT) and not KIT.is_relative_to(root))):
+        guarded.append(KIT)  # Only the user, working in the kit itself with UDK turned off there, edits it.
     return any(path == item or path.is_relative_to(item) for item in guarded)
 
 
@@ -615,7 +626,7 @@ def _grant_message(result: dict | None) -> str | None:
     if result.get("error"):
         return (f"UDK: the user agreed, but {result['label']} could not be recorded: {result['error']} "
                 "Fix the cause and request it again.")
-    return (f"UDK: the user's message is not an approval of {result['label']}, so the request is still pending. "
+    return (f"UDK: the user's message does not confirm {result['label']}, so the request is still pending. "
             "Treat the message as feedback: answer it, or revise and request approval again. Do not proceed.")
 
 
