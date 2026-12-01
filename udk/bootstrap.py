@@ -228,41 +228,6 @@ def keep_local(root: Path) -> bool:
     return True
 
 
-def _dirty(root: Path) -> list[str]:
-    output = _git(root, "status", "--porcelain", "-z", "--untracked-files=all").stdout
-    names = []
-    for entry in output.split(b"\0"):
-        if len(entry) > 3:
-            name = os.fsdecode(entry[3:])
-            if not name.startswith((".universal-dev-kit/", "openspec/", "fast-track/")):
-                names.append(name)
-    return names
-
-
-def prepare_branch(root: Path, task: str, *, carry: bool = False, enabled: bool = True) -> str | None:
-    """Put each task on its own branch. Uncommitted work needs the user's decision first."""
-    if not enabled:
-        return None
-    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
-    if head.returncode:
-        return None  # No commit yet: there is nothing to branch from.
-    current = _git(root, "branch", "--show-current", check=False).stdout.decode().strip()
-    target = f"udk/{task}"
-    if current == target:
-        return target
-    dirty = _dirty(root)
-    if dirty and not carry:
-        shown = ", ".join(dirty[:8]) + (" ..." if len(dirty) > 8 else "")
-        raise BootstrapError(
-            f"The worktree has uncommitted changes ({shown}). Ask the user whether to stash them, "
-            "carry them into the task branch (rerun start with --carry-changes), or stop."
-        )
-    if _git(root, "rev-parse", "--verify", "--quiet", f"refs/heads/{target}", check=False).returncode == 0:
-        raise BootstrapError(f"Branch {target} already exists. Ask the user whether to reuse it or pick a new task ID.")
-    _git(root, "switch", "-c", target)
-    return target
-
-
 def _scripts(package: dict) -> dict:
     scripts = package.get("scripts")
     return scripts if isinstance(scripts, dict) else {}

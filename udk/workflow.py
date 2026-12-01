@@ -340,11 +340,31 @@ def _spec_digest(path: Path, ignore_progress: bool = True) -> str | None:
     return digest.hexdigest() if meaningful_content else None
 
 
-def _config(root: Path) -> bytes | None:
+def _config(root: Path, state: dict | None = None) -> bytes | None:
+    """The task's own check policy once it has one, else the project's shared file."""
+    own = state.get("checks") if state else None
+    if own:
+        try:
+            return (root / own).read_bytes()
+        except FileNotFoundError:
+            pass
     try:
         return (root / CHECKS).read_bytes()
     except FileNotFoundError:
         return None
+
+
+def _own_checks(root: Path, state: dict) -> None:
+    """Give the task its own copy of the project's check policy, so no other task's edit can touch it."""
+    own = state.get("checks")
+    if not own:
+        return  # Tasks started before per-task checks keep the shared file.
+    target = root / own
+    if target.exists() or not target.parent.is_dir():
+        return
+    shared = root / CHECKS
+    if shared.is_file():
+        target.write_bytes(shared.read_bytes())
 
 
 def _digest(path: Path, state: dict, content: bytes | None) -> str | None:
@@ -375,9 +395,6 @@ def _inspect(root: Path, state: dict, content: bytes | None) -> dict:
     spec_state = {**settings, "legacy_spec_allowed": "components" not in state,
                   "fast_track": bool(state.get("fast_track"))}
     spec = policy.specification(_spec_path(root, state["spec"]), config=checks, state=spec_state)
-    baseline = policy.BASELINE_CHECKS.get(settings["kind"])
-    if baseline and checks and _baseline_signature(state, checks) != state.get("baseline_check", {}).get("signature"):
-        issues.append(f"Capture the '{baseline[0]}' result with 'baseline' before approval.")
     spec["issues"].extend(issues)
     return {**settings, **spec, "checks": checks}
 
@@ -463,7 +480,7 @@ def _describe(root: Path, state: dict | None) -> dict:
                 "verification": None, "pending_manual": [], "needs_verification": False}
 
     spec = _spec_path(root, state["spec"])
-    actual = _digest(spec, state, _config(root))
+    actual = _digest(spec, state, _config(root, state))
     approved = state.get("approved")
     result = state.get("verification")
     settings = policy.dimensions(state)
@@ -473,7 +490,7 @@ def _describe(root: Path, state: dict | None) -> dict:
                 "legacy_spec": spec.is_file(),
                 "fast_track": bool(state.get("fast_track")), "baseline_check": state.get("baseline_check"),
                 "approval_source": None, "pending_request": _public_pending(state),
-                "session": state.get("session"), "host": state.get("host")}
+                "session": state.get("session"), "host": state.get("host"), "checks": state.get("checks")}
     if result is not None:
         response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False,
                                     "id": result.get("id"), "spec": result.get("spec"),
@@ -502,7 +519,7 @@ def _describe(root: Path, state: dict | None) -> dict:
     response["verification"]["current"] = True
     response.update(phase="verified", message="Verification passed. Complete the handoff when ready.",
                     pending_manual=result["manual"])
-    assessed = _inspect(root, state, _config(root))
+    assessed = _inspect(root, state, _config(root, state))
     missing = _evidence_issues(root, state, assessed)
     response["pending_evidence"] = missing
     response["evidence"] = state.get("evidence", {})
@@ -541,7 +558,7 @@ def tamper_events(root: Path, task: str | None = None) -> list[dict]:
 
 def _light(root: Path, state: dict) -> dict:
     spec = _spec_path(root, state["spec"])
-    actual = _digest(spec, state, _config(root))
+    actual = _digest(spec, state, _config(root, state))
     settings = policy.dimensions(state)
     phase = "clarify"
     if actual is not None and actual == state.get("approved") and consent.valid(state.get("approval"), digest=actual):
@@ -566,7 +583,7 @@ def status(root: Path, *, light: bool = False, task: str | None = None) -> dict:
 def validate(root: Path, task: str | None = None) -> dict:
     """Report draft validation issues and the links between its tasks and requirements."""
     state = _require_state(_state_path(root, task))
-    assessed = _inspect(root, state, _config(root))
+    assessed = _inspect(root, state, _config(root, state))
     return {**_describe(root, state), "valid": not assessed["issues"], "issues": assessed["issues"],
             "requirements": assessed["requirements"], "tasks": assessed["tasks"]}
 
@@ -614,7 +631,7 @@ def _task_snapshot(root: Path, state: dict, config=CURRENT_CONFIG) -> dict:
     for name, fingerprint in files.items():
         _add(digest, name.encode("utf-8"))
         _add(digest, fingerprint.encode("ascii"))
-    content = _config(root) if config is CURRENT_CONFIG else config
+    content = _config(root, state) if config is CURRENT_CONFIG else config
     _add(digest, b"no checks" if content is None else b"checks\0" + content)
     head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", missing_head=True).strip()
     return {"commit": head.decode("ascii") if head else None, "snapshot": digest.hexdigest(), "files": files}
@@ -635,8 +652,8 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
         settings = policy.dimensions(requested)
     except policy.PolicyError as error:
         raise WorkflowError(str(error)) from error
-    if fast_track and (settings["risk"] != "low" or settings["kind"] not in ("feature", "bugfix", "refactor")):
-        raise WorkflowError("Fast Track is only available for low risk feature, bugfix, and refactor tasks.")
+    if fast_track and (settings["risk"] == "high" or settings["kind"] not in ("feature", "bugfix", "refactor")):
+        raise WorkflowError("Fast Track is available for low and normal risk feature, bugfix, and refactor tasks.")
     with _lock(path):
         state = _read_state(path)
         if state is not None:
@@ -657,19 +674,27 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
                  "baseline": baseline["snapshot"], "baseline_commit": baseline["commit"],
                  "baseline_files": fingerprints,
                  "fast_track": bool(fast_track), "started_at": time.time(), **_take_starter(root, task)}
+        if not (root / relative).is_file() and not Path(relative).suffix:
+            state["checks"] = f"{relative}/checks.json"  # Copied in when the spec folder exists.
         _release_holds(root, task)
         _write_state(path, state)
         return _describe(root, state)
 
 
+def prepare_checks(root: Path, task: str) -> None:
+    """Copy the project's check policy into a new task's spec folder (see ``_own_checks``)."""
+    _own_checks(root, _require_state(_state_path(root, task)))
+
+
 def _approval_digest(root: Path, state: dict) -> str:
+    _own_checks(root, state)
     spec = _spec_path(root, state["spec"])
-    content = _config(root)
+    content = _config(root, state)
     actual = _digest(spec, state, content)
     if actual is None:
         raise WorkflowError("The specification is missing or empty.")
     _require_valid(root, state, content)
-    if actual != _digest(spec, state, _config(root)):
+    if actual != _digest(spec, state, _config(root, state)):
         raise WorkflowError("The specification or check policy changed during validation. Review it again.")
     return actual
 
@@ -706,7 +731,7 @@ def approve(root: Path, task: str, *, expected: str | None = None, source: str |
         if source == "self" and not _self_approvable(state):
             raise WorkflowError("Only low-risk Fast Track feature, bugfix, and refactor tasks can be self-approved. "
                                 "Use request-approval and wait for the user's reply.")
-        if expected is not None and _digest(_spec_path(root, state["spec"]), state, _config(root)) != expected:
+        if expected is not None and _digest(_spec_path(root, state["spec"]), state, _config(root, state)) != expected:
             raise WorkflowError("The specification or check policy changed during confirmation. Review it and try again.")
         actual = _approval_digest(root, state)
         if expected is not None and actual != expected:
@@ -931,11 +956,11 @@ def capture_baseline(root: Path, *, log_output=None, task: str | None = None) ->
         state = _require_state(path)
         requirement = policy.BASELINE_CHECKS.get(policy.dimensions(state)["kind"])
         if requirement is None:
-            raise WorkflowError("Only bugfix and refactor tasks require a baseline check.")
+            raise WorkflowError("Only bugfix and refactor tasks have a baseline check.")
         if task_files(root, state):
             raise WorkflowError("Restore the starting product baseline before capturing the check.")
         before = _task_snapshot(root, state)
-        config = _config(root)
+        config = _config(root, state)
         try:
             checks = policy.verification_config(config, state)
         except policy.PolicyError as error:
@@ -943,10 +968,12 @@ def capture_baseline(root: Path, *, log_output=None, task: str | None = None) ->
         spec = _spec_path(root, state["spec"])
         raw_spec = _spec_digest(spec, ignore_progress=False)
         name, expected_exit = requirement
+        if name not in checks["commands"]:
+            raise WorkflowError(f"Add a '{name}' check to the task's checks.json to record a baseline; it is optional.")
         location = path.parent / "checks" / uuid4().hex
         results = _run_checks(root, {name: checks["commands"][name]}, checks["timeout"], location,
                               sys.stdout if log_output is None else log_output, expected_exit=expected_exit)
-        if (before["snapshot"] != _task_snapshot(root, state)["snapshot"] or _config(root) != config
+        if (before["snapshot"] != _task_snapshot(root, state)["snapshot"] or _config(root, state) != config
                 or _spec_digest(spec, ignore_progress=False) != raw_spec):
             raise WorkflowError("The worktree, specification, or checks changed during baseline capture.")
         state["baseline_check"] = {"signature": _baseline_signature(state, checks), "check": name, **results[name]}
@@ -960,7 +987,7 @@ def verify(root: Path, *, log_output=None, task: str | None = None) -> dict:
     with _lock(path):
         state = _require_state(path)
         spec = _spec_path(root, state["spec"])
-        config = _config(root)
+        config = _config(root, state)
         approved = state.get("approved")
         if approved is None or _digest(spec, state, config) != approved:
             raise WorkflowError("Approve the current specification and check policy before running verification.")
@@ -981,7 +1008,7 @@ def verify(root: Path, *, log_output=None, task: str | None = None) -> dict:
             before = _task_snapshot(root, state, config=config)
             started_files = before.pop("files")
             raw_spec = _spec_digest(spec, ignore_progress=False)
-            if _digest(spec, state, _config(root)) != approved:
+            if _digest(spec, state, _config(root, state)) != approved:
                 raise WorkflowError("The specification or checks changed before verification started. Approve them again.")
             checks = _run_checks(root, checked["commands"], checked["timeout"], log_directory,
                                  sys.stdout if log_output is None else log_output)
@@ -990,8 +1017,8 @@ def verify(root: Path, *, log_output=None, task: str | None = None) -> dict:
             if after != before or _spec_digest(spec, ignore_progress=False) != raw_spec:
                 changed = sorted(name for name in started_files.keys() | finished_files.keys()
                                  if started_files.get(name) != finished_files.get(name))
-                if _config(root) != config:
-                    changed.append(CHECKS.as_posix())
+                if _config(root, state) != config:
+                    changed.append(state.get("checks") or CHECKS.as_posix())
                 if _spec_digest(spec, ignore_progress=False) != raw_spec:
                     changed.append(state["spec"])
                 detail = ", ".join(dict.fromkeys(changed))
@@ -1000,6 +1027,12 @@ def verify(root: Path, *, log_output=None, task: str | None = None) -> dict:
         except WorkflowError as error:
             state["verification_error"] = str(error)
             _write_state(path, state)
+            others = held_by_others(root, state["task"])
+            if others:
+                listing = ", ".join(f"{name} (task {holder[0]})" for name, holder in sorted(others.items())[:10])
+                raise WorkflowError(f"{error}\nOther open tasks are changing: {listing}. If the failure involves "
+                                    "these files, do not fix or revert them: ask that chat (devkit.py note --task "
+                                    "ID) or the user.") from error
             raise
         state["verification"] = {**after, "id": id_, "spec": raw_spec, "manual": checked["manual"],
                                  "checks": checks, "log_directory": str(log_directory)}
@@ -1153,7 +1186,7 @@ def _prepare_evidence(root: Path, state: dict, requirement: str, *, implementati
     current = _describe(root, state)
     if current["phase"] not in ("verified", "done"):
         raise WorkflowError("Current verification is required before recording evidence.")
-    assessed = _require_valid(root, state, _config(root))
+    assessed = _require_valid(root, state, _config(root, state))
     obligation = assessed["requirements"].get(requirement)
     if requirement == policy.TASK_REVIEW and assessed["checks"]["review"]:
         obligation = {"checks": [], "manual": [], "review": True}

@@ -169,10 +169,10 @@ def _object(content: bytes | None, label: str) -> dict:
 
 def verification_config(content: bytes | None, state: dict) -> dict:
     settings = dimensions(state)
-    raw = _object(content, f"verification config: {CHECKS.as_posix()}")
+    raw = _object(content, "verification config: checks.json")
     commands = raw.get("commands")
     if not isinstance(commands, list) or not commands:
-        raise PolicyError(f"Configure at least one verification command in {CHECKS.as_posix()}.")
+        raise PolicyError("Configure at least one verification command in checks.json.")
     parsed = {}
     for index, command in enumerate(commands, start=1):
         if isinstance(command, list):
@@ -207,8 +207,6 @@ def verification_config(content: bytes | None, state: dict) -> dict:
             required.update(("quality", "integration"))
         elif profile == "web":
             required.add("integration")
-    if settings["kind"] in BASELINE_CHECKS:
-        required.add(BASELINE_CHECKS[settings["kind"]][0])
     required.update(_strings(raw.get("required", []), "Required verification commands", identifiers=True))
     if missing := required - parsed.keys():
         raise PolicyError(f"Missing required verification commands: {', '.join(sorted(missing))}.")

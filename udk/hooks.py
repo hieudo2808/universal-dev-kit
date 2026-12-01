@@ -635,7 +635,7 @@ def _edit_in_repository(host: str, root: Path, payload: dict, path: Path) -> dic
         if path == spec and not spec.is_dir():
             return None
         if spec.is_dir() and path != spec and path.is_relative_to(spec) and (
-                path.suffix.lower() == ".md" or path in (spec / "trace.json", spec / ".openspec.yaml")):
+                path.suffix.lower() == ".md" or path in (spec / "trace.json", spec / ".openspec.yaml", spec / "checks.json")):
             return None
     if phase in ("idle", "done"):
         return _deny(host, "Start a task and have its specification approved before editing product files. "
@@ -774,7 +774,8 @@ def _guidance(root: Path | None, host: str | None = None, session: str | None = 
         task = f" {current['task']}" if current.get("task") else ""
         lines.append(f"Your task: {current['phase'].upper()}{task}. {NEXT_STEP.get(current['phase'], '')}")
         if current.get("task"):
-            lines.append(f"Pass --task {current['task']} to devkit commands when other tasks are open.")
+            lines.append(f"Pass --task {current['task']} to devkit commands when other tasks are open. If the "
+                         "user's message is about something else, start a new task for it; this one stays open.")
         if current.get("pending_request"):
             pending = current["pending_request"]
             lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}). "

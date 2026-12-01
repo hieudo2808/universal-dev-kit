@@ -697,6 +697,43 @@ class ParallelTaskTests(Repository):
             self.assertEqual(refused.returncode, 1)
             self.assertIn("Name one task", refused.stderr)
 
+    def test_each_task_keeps_its_own_checks(self):
+        self.approved("a", "A")
+        own = self.root / workflow.status(self.root, task="a")["checks"]
+        self.assertTrue(own.is_file())
+        self.fast_track("b")
+        workflow.claim(self.root, "B", "b", "claude")
+        workflow.request_approval(self.root, "b")
+        other = self.root / workflow.status(self.root, task="b")["checks"]
+        data = json.loads(other.read_text(encoding="utf-8"))
+        data["commands"].append({"id": "repro", "argv": [sys.executable, "-c", "pass"]})
+        other.write_text(json.dumps(data), encoding="utf-8")
+        shared = self.root / workflow.CHECKS
+        shared.write_text(json.dumps({"commands": [{"id": "other", "argv": ["x"]}]}), encoding="utf-8")
+        self.assertEqual(workflow.status(self.root, task="a")["phase"], "approved")
+
+    def test_tasks_started_before_keep_the_shared_checks(self):
+        self.approved("a", "A")
+        state_file = workflow._base(self.root) / "tasks" / "a.json"
+        state = json.loads(state_file.read_text(encoding="utf-8"))
+        self.assertIn("checks", state)
+        (self.root / state.pop("checks")).unlink()
+        state_file.write_text(json.dumps(state), encoding="utf-8")
+        self.assertEqual(workflow._config(self.root, state), (self.root / workflow.CHECKS).read_bytes())
+
+    def test_verify_failure_names_other_tasks_files(self):
+        self.approved("a", "A")
+        self.approved("b", "B")
+        hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "B"))
+        (self.root / "app.txt").write_text("broken", encoding="utf-8")
+        with self.assertRaisesRegex(workflow.WorkflowError, r"app\.txt \(task b\).*do not fix or revert"):
+            workflow.verify(self.root, task="a")
+
+    def test_guidance_says_an_unrelated_request_starts_a_new_task(self):
+        self.approved("a", "A")
+        reply = hooks.handle("claude", "prompt", self.root, self.payload("A", prompt="hi"))
+        self.assertIn("start a new task for it", reply["hookSpecificOutput"]["additionalContext"])
+
     def test_legacy_state_moves_to_the_task_folder(self):
         self.change()
         base = workflow._base(self.root)
@@ -1024,13 +1061,16 @@ class BootstrapTests(Repository):
                                                        if k != "node_runner"}))
         self.assertEqual(runner(), "pnpm")
 
-    def test_branch_and_dirty_worktree(self):
+    def test_start_stays_on_the_current_branch_with_uncommitted_work(self):
         (self.root / "app.txt").write_text("dirty\n", encoding="utf-8")
-        with self.assertRaisesRegex(bootstrap.BootstrapError, "uncommitted"):
-            bootstrap.prepare_branch(self.root, "t1")
-        self.assertEqual(bootstrap.prepare_branch(self.root, "t1", carry=True), "udk/t1")
-        current = git(self.root, "branch", "--show-current").stdout.decode().strip()
-        self.assertEqual(current, "udk/t1")
+        before = git(self.root, "branch", "--show-current").stdout.decode().strip()
+        for args in (["start", "t1", "--fast-track", "--risk", "low"], ["start", "t2", "--no-branch", "--carry-changes"]):
+            result = subprocess.run([sys.executable, "-B", str(KIT / "devkit.py"), *args, "--json"], cwd=self.root,
+                                    capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(git(self.root, "branch", "--show-current").stdout.decode().strip(), before)
+        self.assertEqual((self.root / "app.txt").read_text(encoding="utf-8"), "dirty\n")
+        self.assertTrue((self.root / "fast-track/t1/checks.json").is_file())
 
     def test_foreign_repository_stays_local(self):
         git(self.root, "remote", "add", "origin", "https://github.com/someone-else/project.git")

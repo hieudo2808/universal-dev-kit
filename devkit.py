@@ -120,9 +120,8 @@ def _parser() -> argparse.ArgumentParser:
                                  help="Affected component. Repeat for multiple components.")
             command.add_argument("--fast-track", action="store_true", default=None,
                                  help="Use the lightweight low-risk workflow with mandatory verification.")
-            command.add_argument("--carry-changes", action="store_true",
-                                 help="Carry uncommitted changes into the task branch (only after the user agreed).")
-            command.add_argument("--no-branch", action="store_true", help="Stay on the current branch.")
+            for flag in ("--carry-changes", "--no-branch"):  # Old flags: tasks never switch branches now.
+                command.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
         elif name == "self-approve":
             command.add_argument("--reason", required=True, help="Why this change fits the Fast Track scope.")
         elif name == "status":
@@ -214,17 +213,11 @@ def _start(args: argparse.Namespace, project: Path) -> dict:
                 notes.append("This repository is not yours: UDK files are kept local via .git/info/exclude.")
             if others:
                 listing = ", ".join(f"{item['task']} ({item['phase'].upper()})" for item in others)
-                notes.append(f"Other tasks are open here ({listing}); staying on the current branch so their work "
-                             "is not disturbed. They do not block this task.")
-            else:
-                branch = bootstrap.prepare_branch(project, args.task, carry=args.carry_changes,
-                                                  enabled=not args.no_branch)
-                if branch:
-                    notes.append(f"Working on branch {branch}.")
+                notes.append(f"Other tasks are open here ({listing}). They do not block this task; commit only "
+                             "this task's files.")
             proposal = bootstrap.detect_checks(project)
             if bootstrap.write_checks(project, proposal):
-                notes.append("Proposed verification commands were written to .universal-dev-kit/checks.json. "
-                             "They are part of the approval package.")
+                notes.append("Proposed verification commands were written to .universal-dev-kit/checks.json.")
             notes.extend(proposal["notes"])
             if proposal["profile_hint"] != "default" and args.profile is None:
                 notes.append(f"This looks like a {proposal['profile_hint']} project: consider --profile "
@@ -243,7 +236,11 @@ def _start(args: argparse.Namespace, project: Path) -> dict:
             spec.scaffold_fast_track(project, result["task"], result["spec"])
         else:
             spec.scaffold(KIT, project, result["task"], result["spec"])
+        workflow.prepare_checks(project, args.task)
         result = workflow.status(project, task=args.task)
+    if result.get("checks"):
+        notes.append(f"This task's checks are in {result['checks']}; edit that copy, not the shared file. "
+                     "They are part of the approval package.")
     return {**result, "notes": notes}
 
 

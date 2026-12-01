@@ -27,16 +27,16 @@ tells you.
 | Tier | When | Flow |
 |---|---|---|
 | Answer | Questions, explanations, reviews of existing code, research with no deliverable to verify | Answer directly. No task. |
-| Fast Track | All of: about 30 changed lines or fewer, no public API or schema change, no data migration, nothing touching auth, security, secrets, CI, or dependency lockfiles, and the intent is unambiguous | `udk start ID --fast-track --risk low --kind feature|bugfix|refactor`, fill `change.md` and `trace.json`, `udk validate`, then `udk self-approve ID --reason "<why it fits>"`. |
-| Full | Everything else | `udk start ID --kind KIND --risk RISK [--profile P] [--component C]`, write the OpenSpec change, `udk validate`, then `udk request-approval ID` and wait. |
+| Fast Track (default) | Most changes: one feature, fix, or refactor whose intent is clear, at low or normal risk | `udk start ID --fast-track --kind feature|bugfix|refactor --risk low|normal`, fill `change.md` and `trace.json`, `udk validate`, then `udk request-approval ID` and wait. A tiny low-risk change (about 30 lines or fewer, no API, schema, migration, auth, security, CI or lockfile change) may use `udk self-approve ID --reason "<why it fits>"` instead. |
+| Full | High risk, several capabilities, a design decision the user should review, or the user asks for it | `udk start ID --kind KIND --risk RISK [--profile P] [--component C]`, write the OpenSpec change, `udk validate`, then `udk request-approval ID` and wait. |
 
-When unsure between tiers, use Full. If a self-approved change grows past the scope,
-`verify` refuses it: run `udk request-approval ID`, show the package and the diff, and
-wait. The user's approval replaces the self-approval.
+If a self-approved change grows past its scope, `verify` refuses it: run
+`udk request-approval ID`, show the package and the diff, and wait.
 
-Kinds: feature, bugfix (needs a `repro` check and `udk baseline` before approval),
-refactor (needs a `regression` check and `udk baseline`), research and review
-(read-only; reports go under `git rev-parse --git-path universal-dev-kit/evidence`).
+Kinds: feature, bugfix, refactor, research and review (read-only; reports go under
+`git rev-parse --git-path universal-dev-kit/evidence`). For a bugfix that a command can
+reproduce, a `repro` check plus `udk baseline` proves the bug first; for a refactor a
+`regression` check plays that role. Both are optional.
 
 ## 2. Start
 
@@ -47,10 +47,11 @@ several repositories, or a very large folder), tell the user why and ask which f
 or what to leave out. In a workspace that groups several repositories, run `udk` inside the
 repository you change.
 
-`udk start` puts the task on branch `udk/ID`. If it reports uncommitted changes, ask the
-user whether to stash them, carry them (`--carry-changes`), or stop. It also proposes
-verification commands in `.universal-dev-kit/checks.json`. Read them, fix them if they
-are wrong, and make sure they exercise the change. If the project has no tests, add a
+`udk start` stays on the current branch and leaves uncommitted work alone. It gives the
+task its own copy of the verification commands in its spec folder (`checks.json`, copied
+from `.universal-dev-kit/checks.json`). Edit that copy, never the shared file, so other
+tasks' approvals are not affected. Read the commands, fix them if they are wrong, and make
+sure they exercise the change. If the project has no tests, add a
 minimal test or smoke check for the changed code as a task in the plan. Docs or config
 changes may use a lint or parse check.
 

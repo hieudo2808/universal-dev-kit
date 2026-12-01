@@ -49,8 +49,8 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
 | Bậc | Khi nào | Luồng |
 |---|---|---|
 | Trả lời | Hỏi đáp, giải thích, đọc code | Trả lời luôn, không tạo task |
-| Fast Track | ≤ ~30 dòng, không đổi API/schema, không migration, không đụng auth/bảo mật/CI/lockfile | `start --fast-track --risk low`, điền `change.md`, `self-approve --reason`, verify. Vượt phạm vi thì `verify` từ chối và agent phải xin duyệt |
-| Đầy đủ | Còn lại | Spec OpenSpec, `request-approval`, **dừng chờ bạn trả lời trong chat** |
+| Fast Track (mặc định) | Đa số thay đổi rõ ý, rủi ro low hoặc normal | `start --fast-track --risk low|normal`, điền `change.md`, `request-approval`, chờ bạn duyệt, verify. Thay đổi rất nhỏ rủi ro low (≤ ~30 dòng, không đụng API/schema/migration/auth/CI/lockfile) được tự duyệt |
+| Đầy đủ | Rủi ro cao, nhiều capability, hoặc bạn muốn xem thiết kế | Spec OpenSpec, `request-approval`, **dừng chờ bạn trả lời trong chat** |
 
 1. **Khởi động.** Hook `SessionStart` và `UserPromptSubmit` đưa chỉ dẫn, đường dẫn
    CLI và pha hiện tại vào ngữ cảnh mỗi session.
@@ -60,10 +60,9 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
    `start` từ chối với thư mục home, gốc ổ đĩa, thư mục hệ thống, thư mục chứa nhiều
    repo, hoặc thư mục quá lớn (trên 5000 file hay 200 MB) và hỏi bạn. Workspace chứa
    nhiều repo (ví dụ `D:\Code`) thì mỗi lần sửa được xét theo repo chứa file đó.
-   `start` tạo branch `udk/<task>`. Nếu worktree đang có thay
-   đổi chưa commit, agent hỏi bạn (stash, mang theo bằng `--carry-changes`, hay
-   dừng). `start` dò lệnh kiểm chứng từ project (Node, pytest, cargo, go, dotnet;
-   Unity được nhắc cấu hình) và ghi vào `checks.json`. Với Node, trình chạy lấy từ
+   `start` ở nguyên nhánh hiện tại, không đụng thay đổi chưa commit. Nó dò lệnh kiểm chứng từ project (Node, pytest, cargo, go, dotnet;
+   Unity được nhắc cấu hình), ghi vào `.universal-dev-kit/checks.json`, rồi chép sang
+   `checks.json` riêng của task trong thư mục spec. Với Node, trình chạy lấy từ
    `config --node-runner`, rồi trường `packageManager`, rồi lockfile; không có gì thì
    dùng `pnpm`. Đặt `python devkit.py config --node-runner pnpm` để luôn dùng pnpm.
 3. **Spec.** OpenSpec: proposal, design, delta spec (`## ADDED/MODIFIED/REMOVED

@@ -27,8 +27,18 @@ class WorkflowTests(unittest.TestCase):
     def git(self, *args):
         subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
 
+    def config_path(self):
+        """The check policy the current task reads: its own copy once its spec folder exists."""
+        try:
+            own = workflow.status(self.root).get("checks")
+        except workflow.WorkflowError:
+            own = None
+        if own and (self.root / own).parent.is_dir():
+            return self.root / own
+        return self.root / workflow.CHECKS
+
     def set_checks(self, script, manual=()):
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         config.parent.mkdir(exist_ok=True)
         config.write_text(json.dumps({"commands": [[sys.executable, "-B", "-c", script]],
                                       "manual": list(manual)}), encoding="utf-8")
@@ -173,7 +183,7 @@ class WorkflowTests(unittest.TestCase):
     def test_empty_config_and_mutating_build_fail(self):
         self.open_task()
         workflow.approve(self.root, "task", source="terminal")
-        (self.root / workflow.CHECKS).write_text('{"commands":[]}', encoding="utf-8")
+        (self.config_path()).write_text('{"commands":[]}', encoding="utf-8")
         with self.assertRaisesRegex(workflow.WorkflowError, "at least one"):
             workflow.approve(self.root, "task", source="terminal")
         self.set_checks("from pathlib import Path; Path('app.txt').write_text('generated')")
@@ -211,7 +221,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_timeout_cannot_produce_a_green_receipt(self):
         self.set_checks("import time; time.sleep(10)")
-        checks = self.root / workflow.CHECKS
+        checks = self.config_path()
         data = json.loads(checks.read_text(encoding="utf-8"))
         data["timeout_seconds"] = 1
         checks.write_text(json.dumps(data), encoding="utf-8")
@@ -302,7 +312,7 @@ class WorkflowTests(unittest.TestCase):
             workflow.complete(self.root, expected=token)
 
     def test_check_policy_changes_during_approval_and_first_setup_can_follow_start(self):
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         config.unlink()
         spec = self.open_change()
         self.set_checks("print('first approved policy')")
@@ -317,7 +327,7 @@ class WorkflowTests(unittest.TestCase):
         spec = self.open_change(check="test", profile="web")
         with self.assertRaisesRegex(workflow.WorkflowError, "required verification commands: build, smoke, test"):
             workflow.approve(self.root, "task", source="terminal")
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         config.write_text(json.dumps({"commands": [
             {"id": name, "argv": [sys.executable, "-c", "print('passed')"]}
             for name in ("build", "test", "smoke")
@@ -330,7 +340,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_profile_components_require_checks_for_affected_work(self):
         spec = self.open_change(profile="unity", components=("gameplay",), check="edit-mode")
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         config.write_text(json.dumps({"commands": [
             {"id": "compile", "argv": [sys.executable, "-c", "print('compile')"]},
             {"id": "edit-mode", "argv": [sys.executable, "-c", "print('edit')"]},
@@ -356,7 +366,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_ai_tool_component_requires_integration_check(self):
         spec = self.open_change(profile="ai", components=("tool",))
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         config.write_text(json.dumps({"commands": [
             {"id": "eval", "argv": [sys.executable, "-c", "print('eval')"]},
         ]}), encoding="utf-8")
@@ -370,14 +380,17 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(workflow.WorkflowError, "OpenSpec directory"):
             workflow.approve(self.root, "standard", source="terminal")
 
-    def test_fast_track_is_low_risk_but_still_requires_verification(self):
+    def test_fast_track_is_low_or_normal_risk_but_still_requires_verification(self):
         relative = "fast-track/task"
-        with self.assertRaisesRegex(workflow.WorkflowError, "low risk"):
-            workflow.start(self.root, "task", relative, risk="normal", fast_track=True)
+        with self.assertRaisesRegex(workflow.WorkflowError, "low and normal risk"):
+            workflow.start(self.root, "task", relative, risk="high", fast_track=True)
+        workflow.start(self.root, "normal", "fast-track/normal", risk="normal", fast_track=True)
+        self.assertFalse(workflow._self_approvable(workflow.status(self.root, task="normal")))
+        workflow.cancel(self.root, "normal")
         workflow.start(self.root, "task", relative, risk="low", fast_track=True)
         self.assertTrue(workflow.status(self.root)["fast_track"])
         spec.scaffold_fast_track(self.root, "task", relative)
-        (self.root / workflow.CHECKS).write_text(json.dumps({
+        (self.config_path()).write_text(json.dumps({
             "commands": [{"id": "check-1", "argv": [sys.executable, "-c", "print('fast')"]}],
         }), encoding="utf-8")
         self.assertFalse(workflow.validate(self.root)["valid"])
@@ -457,7 +470,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_bugfix_requires_actual_red_baseline_then_green_reproduction(self):
         spec = self.open_change(kind="bugfix", check="repro")
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         original = [sys.executable, "-c", "from pathlib import Path; assert Path('app.txt').read_text() == 'fixed'"]
         for argv, phrase in (
             (["__missing_test_executable_bad__"], "Could not start"),
@@ -469,18 +482,25 @@ class WorkflowTests(unittest.TestCase):
                 workflow.capture_baseline(self.root)
             self.assertIsNone(workflow.status(self.root)["baseline_check"])
         config.write_text(json.dumps({"commands": [{"id": "repro", "argv": original}]}), encoding="utf-8")
-        with self.assertRaisesRegex(workflow.WorkflowError, "Capture the 'repro' result"):
-            workflow.approve(self.root, "task", source="terminal")
-        result = workflow.capture_baseline(self.root)
+        result = workflow.capture_baseline(self.root)  # Optional, still recorded when the check exists.
         self.assertEqual(result["baseline_check"]["exit_code"], 1)
         workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
         self.app.write_text("fixed", encoding="utf-8")
         self.assertEqual(workflow.verify(self.root)["verification"]["checks"]["repro"]["exit_code"], 0)
 
+    def test_bugfix_without_a_repro_check_needs_no_baseline(self):
+        spec = self.open_change(kind="bugfix")
+        self.assertTrue(workflow.validate(self.root)["valid"])
+        with self.assertRaisesRegex(workflow.WorkflowError, "optional"):
+            workflow.capture_baseline(self.root)
+        workflow.approve(self.root, "task", source="terminal")
+        self.finish_plan(spec)
+        self.assertEqual(workflow.verify(self.root)["phase"], "verified")
+
     def test_refactor_uses_green_baseline_and_read_only_review_rejects_source_edits(self):
         root = self.open_change(kind="refactor", check="regression")
-        config = self.root / workflow.CHECKS
+        config = self.config_path()
         argv = [sys.executable, "-c", "pass"]
         config.write_text(json.dumps({"commands": [{"id": "regression", "argv": argv}]}), encoding="utf-8")
         self.assertEqual(workflow.capture_baseline(self.root)["baseline_check"]["exit_code"], 0)

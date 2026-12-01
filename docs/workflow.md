@@ -2,11 +2,12 @@
 
 ## Đặc tả và kế hoạch
 
-`start ID` tạo branch `udk/ID`, đề xuất `checks.json` khi chưa có lệnh kiểm
-chứng, ghi nhận điểm bắt đầu và tạo bản nháp trong `openspec/changes/ID/`.
-Worktree có thay đổi chưa commit thì `start` dừng để agent hỏi người dùng;
-`--carry-changes` mang các thay đổi đó sang branch mới, `--no-branch` giữ
-branch hiện tại. Điền các mục `Why`, `What Changes`, `Impact` trong
+`start ID` ở nguyên nhánh hiện tại và không đụng thay đổi chưa commit. Nó đề xuất
+`.universal-dev-kit/checks.json` khi chưa có lệnh kiểm chứng, ghi nhận điểm bắt đầu,
+tạo bản nháp trong `openspec/changes/ID/` và chép lệnh kiểm chứng sang `checks.json`
+riêng của task trong thư mục đó. Duyệt, `baseline` và `verify` đọc bản riêng này, nên
+task khác sửa check của nó không ảnh hưởng task này. Task mở trước thay đổi này vẫn dùng
+file chung. `--no-branch` và `--carry-changes` cũ vẫn được nhận nhưng không làm gì. Điền các mục `Why`, `What Changes`, `Impact` trong
 `proposal.md` và `Context`, `Goals / Non-Goals`, `Decisions`,
 `Risks / Trade-offs` trong `design.md`. Với mỗi yêu cầu dưới
 `specs/<capability>/spec.md`, đặt nó trong `## ADDED Requirements`,
@@ -57,8 +58,8 @@ người dùng.
 | `--kind` | Nghĩa vụ |
 |---|---|
 | `feature` | Mô tả hành vi và nghiệm thu, triển khai plan rồi chạy kiểm chứng. |
-| `bugfix` | Cấu hình `repro`. Chạy `baseline` trên trạng thái ban đầu và nhận mã thoát 1 trước khi duyệt. Sau sửa, cùng lệnh phải trả mã 0 trong `verify`. |
-| `refactor` | Cấu hình `regression`. Chạy `baseline` trước duyệt và `verify` sau sửa để ghi nhận hành vi cần giữ. |
+| `bugfix` | Tuỳ chọn: check `repro` tái hiện lỗi. Khi có, `baseline` ghi mã thoát 1 ở trạng thái ban đầu và `verify` đòi mã 0 sau sửa. |
+| `refactor` | Tuỳ chọn: check `regression` giữ hành vi. Khi có, `baseline` ghi mã 0 trước khi sửa. |
 | `research` | Giữ nguyên product so với lúc bắt đầu. Ghi báo cáo và liên kết vào yêu cầu của task. |
 | `review` | Có thể review diff sẵn có lúc mở task. Giữ nguyên product trong khi review và ghi báo cáo độc lập. |
 
@@ -67,7 +68,7 @@ Rủi ro `low` và `normal` dùng các cổng nền giống nhau khi không bậ
 độc lập tổng thể. Yêu cầu rủi ro cao đã bật `review: true` cần xác nhận
 từ người dùng cho review của yêu cầu đó.
 
-Khai báo lệnh thật trong `.universal-dev-kit/checks.json`. Tất cả lệnh đã
+Khai báo lệnh thật trong `checks.json` của task. Tất cả lệnh đã
 khai báo phải chạy thành công trong `verify`. Dùng mảng argv, Git worktree
 làm thư mục làm việc, và `timeout_seconds` mặc định 900. Lệnh chạy nền mà
 dự án đã cấp phép phù hợp cho Unity hoặc CI. Đặt output sinh ra vào thư
@@ -113,9 +114,11 @@ và mục thiếu dependency hoặc bị trùng. Dùng ID đầy đủ khi có x
 dùng. Registry đọc cấu hình và kiểm tra executable, còn health của endpoint,
 phiên bản Unity và danh sách tool thực tế cần bằng chứng từ host.
 
-Fast Track dùng `start ID --fast-track --risk low`. Điền scope, scenario và
-checklist trong `change.md`, rồi liên kết check thật trong `trace.json`.
-Approval, `verify`, evidence và quy tắc DONE vẫn áp dụng.
+Fast Track là mặc định cho đa số thay đổi: `start ID --fast-track --risk low|normal`.
+Điền scope, scenario và checklist trong `change.md`, rồi liên kết check thật trong
+`trace.json`. Approval, `verify`, evidence và quy tắc DONE vẫn áp dụng; tự duyệt chỉ cho
+rủi ro `low`. OpenSpec đầy đủ dành cho rủi ro `high`, nhiều capability, hoặc khi người
+dùng muốn xem thiết kế.
 
 ## Duyệt trong chat
 
@@ -157,8 +160,8 @@ Khi có hơn một task, lệnh cần `--task ID`; thiếu thì `status` liệt 
   `evidence`, `complete`…); lệnh đọc (`status`, `validate`, `note`) không nhận.
   `takeover ID` chuyển task sang chat đang chạy lệnh và để lại ghi chú cho chat cũ.
 - **Không chặn nhau.** Chat khác vẫn sửa file, mở task riêng và duyệt task của nó.
-  Lời duyệt chỉ áp cho yêu cầu đang chờ của chính chat đó. `start` không đổi nhánh khi
-  còn task khác đang mở.
+  Lời duyệt chỉ áp cho yêu cầu đang chờ của chính chat đó. `start` không bao giờ đổi
+  nhánh. Người dùng hỏi việc khác thì mở task mới; task đang mở vẫn để đó.
 - **File của task.** File đổi từ lúc task bắt đầu, trừ file workflow, file không đổi
   so với lúc bắt đầu, và file task khác đang giữ. `verify`, độ mới của receipt,
   `evidence` và kiểm tra commit trước `verify` chỉ xét các file này, nên chat khác sửa
@@ -170,8 +173,11 @@ Khi có hơn một task, lệnh cần `--task ID`; thiếu thì `status` liệt 
   trong 10 phút thì được, và cả hai task nhận ghi chú xung đột. Ghi chú hiện một lần
   trong ngữ cảnh prompt hoặc bước kế tiếp của chat nhận.
 - **Cùng thư mục là cùng nhánh.** Các chat dùng chung một thư mục làm việc thì commit
-  lên cùng một nhánh (nhánh của task mở trước). Mỗi task cần nhánh riêng thì mỗi chat
-  dùng một worktree riêng. Khi commit, chỉ `git add` file của task mình.
+  lên nhánh đang checkout. Mỗi task cần nhánh riêng thì mỗi chat dùng một worktree riêng
+  (với Unity thì tốn vì phải import lại `Library`). Khi commit, chỉ `git add` file của
+  task mình.
+- **Verify hỏng ở file của task khác.** Thông báo lỗi liệt kê file task khác đang giữ.
+  Agent không tự sửa hay hoàn tác các file đó mà hỏi chat kia (`note`) hoặc người dùng.
 - **File chung.** File mà cả hai task cùng sửa là file của cả hai: `verify` của mỗi task
   đều đòi file đó đã commit.
 - **ID task.** Lệnh nào nhận ID cũng nhận `--task ID`, ví dụ `request-approval --task ID`.
