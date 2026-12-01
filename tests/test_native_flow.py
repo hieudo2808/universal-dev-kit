@@ -36,14 +36,14 @@ def fill_draft(draft: Path, *, task="demo", check="check-1", completed=False):
 
 
 class NativeFlowTests(unittest.TestCase):
-    def run_command(self, args, *, check=True, data=None):
+    def run_command(self, args, *, check=True, data=None, env=None):
         return subprocess.run(
             args, cwd=self.root, input=data, capture_output=True, text=True,
-            encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"}, check=check,
+            encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1", **(env or {})}, check=check,
         )
 
-    def run_kit(self, *args, check=True, data=None):
-        return self.run_command([sys.executable, "-B", str(KIT / "devkit.py"), *args], check=check, data=data)
+    def run_kit(self, *args, check=True, data=None, env=None):
+        return self.run_command([sys.executable, "-B", str(KIT / "devkit.py"), *args], check=check, data=data, env=env)
 
     def setUp(self):
         temporary = TemporaryDirectory(prefix="UDK three hosts ")
@@ -158,10 +158,13 @@ class NativeFlowTests(unittest.TestCase):
                 self.assertIn("Universal Dev Kit", json.dumps(reply))
         self.assertEqual(len(self.run_kit("source-check").stdout.splitlines()), 6)
         if shutil.which("node"):
-            result = json.loads(self.run_kit("search", "grilling requirement decisions", "--stage", "clarify").stdout)
+            # An empty home folder, so skills the user installed cannot shadow the bundled one.
+            home = {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+            result = json.loads(self.run_kit("search", "grilling requirement decisions", "--stage", "clarify",
+                                             env=home).stdout)
             self.assertEqual(result["backend"], "skillrouter-lexical")
             guide = next(hit for hit in result["hits"] if hit["name"] == "grilling")
-            contents = json.loads(self.run_kit("read-skill", guide["id"]).stdout)
+            contents = json.loads(self.run_kit("read-skill", guide["id"], env=home).stdout)
             self.assertIn("design tree", contents["content"])
 
 
