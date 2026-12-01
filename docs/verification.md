@@ -12,7 +12,12 @@ nhắn chuyển tiếp từ session khác thường có thẻ hay tiền tố n�
 
 ## Những gì hook bảo đảm và không bảo đảm
 
-- Ngoài repo Git, hoặc repo có `.udk-off`, mọi công cụ được phép.
+- Repo có `.udk-off` hoặc bị tắt bằng `config --disable-repo`: mọi công cụ được phép.
+- Workspace chưa có Git: sửa file trong workspace và lệnh shell ghi file bị chặn cho
+  tới khi `start` tạo repo cục bộ. File ngoài workspace, home, gốc ổ đĩa và thư mục
+  hệ thống không bị gác.
+- Workspace chứa nhiều repo: hook xác định repo theo file được sửa, hoặc theo lệnh
+  `cd`/`Set-Location` ở đầu lệnh shell, và cuối lượt kiểm tra `git status` của từng repo.
 - Trước khi được duyệt, công cụ sửa file chỉ ghi được vào spec đang mở và
   `checks.json`. Lệnh shell có mẫu ghi file phổ biến bị từ chối. Bộ nhận diện
   dựa trên mẫu, nên có thể bỏ sót lệnh ghi file ít gặp hoặc bị che giấu.

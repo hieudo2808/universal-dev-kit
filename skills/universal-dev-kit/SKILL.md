@@ -36,6 +36,13 @@ refactor (needs a `regression` check and `udk baseline`), research and review
 
 ## 2. Start
 
+Run `udk start` from the project folder. In a folder without Git it first creates a local
+repository with a snapshot commit of the existing files (no remote; nothing is pushed), so
+do not ask the user about Git. If it refuses (home folder, drive root, a folder that groups
+several repositories, or a very large folder), tell the user why and ask which folder to use
+or what to leave out. In a workspace that groups several repositories, run `udk` inside the
+repository you change.
+
 `udk start` puts the task on branch `udk/ID`. If it reports uncommitted changes, ask the
 user whether to stash them, carry them (`--carry-changes`), or stop. It also proposes
 verification commands in `.universal-dev-kit/checks.json`. Read them, fix them if they

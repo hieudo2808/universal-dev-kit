@@ -22,7 +22,8 @@ and `sh -c` elsewhere.
 | `archive` | `openspec/specs/add-mul/spec.md` created, change moved to `openspec/changes/archive/<date>-add-mul` |
 | Fast Track `self-approve`, a 1-line docstring | verify passes |
 | Same task after adding 50 lines | verify refuses and asks for `request-approval` |
-| `Write` outside any Git repository | allow |
+| `Write` outside the workspace | allow |
+| `Write` in a workspace folder without Git | deny until `start` creates a local repository |
 
 Two defects found by this run were fixed before release: the launcher computed
 its directory wrongly, and a hook that could not start Python allowed the edit.

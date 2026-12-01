@@ -256,10 +256,28 @@ def _tamper_acknowledged(project: Path, task: str) -> None:
              task, token)
 
 
+def _start_project(args: argparse.Namespace) -> tuple[Path, list[str]]:
+    """The repository for a new task. A folder without Git gets a local repository (never pushed)."""
+    where = (args.project or Path.cwd()).resolve()
+    if bootstrap.find_repository(where):
+        return _project(where), []
+    try:
+        root = bootstrap.initialize(where)
+    except bootstrap.BootstrapError as error:
+        raise workflow.WorkflowError(str(error)) from error
+    return root, [f"Created a local Git repository in {root} with a snapshot of the existing files. "
+                  "It has no remote: nothing leaves this machine."]
+
+
 def _workflow_command(args: argparse.Namespace) -> int:
-    project = _project(args.project)
+    created: list[str] = []
+    if args.command == "start":
+        project, created = _start_project(args)
+    else:
+        project = _project(args.project)
     if args.command == "start":
         result = _start(args, project)
+        result["notes"] = created + list(result.get("notes", []))
     elif args.command in ("approve", "request-approval"):
         digest, task, path = workflow.pending_approval(project, args.task, with_context=True)
         if args.command == "approve" and _interactive():

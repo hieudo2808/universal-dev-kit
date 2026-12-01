@@ -428,11 +428,80 @@ class WindowsCommandTests(unittest.TestCase):
                     self.assertIn("ephemeralMessage", result.stdout)
 
 
+class NoGitTests(unittest.TestCase):
+    """Folders without Git get a local repository at start; workspaces that group repositories route by file."""
+
+    def setUp(self):
+        scope = tempfile.TemporaryDirectory(prefix="udk-nogit-")
+        self.addCleanup(scope.cleanup)
+        self.base = Path(scope.name).resolve()
+
+    def edit(self, workspace, target):
+        return {"cwd": str(workspace), "tool_name": "Write", "tool_input": {"file_path": str(target)}}
+
+    def shell(self, workspace, command):
+        return {"cwd": str(workspace), "tool_name": "Bash", "tool_input": {"command": command}}
+
+    def decision(self, payload):
+        reply = hooks.handle("claude", "pre-tool-use", None, payload)
+        return reply.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
+
+    def test_folder_without_git_is_gated_until_start(self):
+        folder = self.base / "plain"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("draft\n", encoding="utf-8")
+        self.assertEqual(self.decision(self.edit(folder, folder / "notes.txt")), "deny")
+        self.assertEqual(self.decision(self.shell(folder, "echo x > notes.txt")), "deny")
+        self.assertEqual(self.decision(self.shell(folder, "dir")), "allow")
+        self.assertEqual(self.decision(self.edit(folder, self.base / "elsewhere.txt")), "allow")
+        reply = hooks.handle("claude", "prompt", None, {"cwd": str(folder), "prompt": "hi"})
+        self.assertIn("no Git repository yet", reply["hookSpecificOutput"]["additionalContext"])
+
+    def test_start_creates_a_local_repository_with_a_snapshot(self):
+        folder = self.base / "plain"
+        (folder / "node_modules" / "x").mkdir(parents=True)
+        (folder / "node_modules" / "x" / "index.js").write_text("generated\n", encoding="utf-8")
+        (folder / "app.txt").write_text("hello\n", encoding="utf-8")
+        root = bootstrap.initialize(folder)
+        self.assertEqual(root, folder.resolve())
+        tracked = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout.split()
+        self.assertEqual(tracked, ["app.txt"])
+        self.assertEqual(subprocess.run(["git", "remote"], cwd=root, capture_output=True, text=True).stdout, "")
+        self.assertEqual(self.decision(self.edit(folder, folder / "app.txt")), "deny")  # Now a normal idle repo.
+
+    def test_start_refuses_a_folder_that_groups_repositories(self):
+        child = self.base / "group" / "project"
+        child.mkdir(parents=True)
+        git(child, "init", "-q")
+        reason = bootstrap.initialize_blocker(self.base / "group")
+        self.assertIn("project", reason)
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.initialize(self.base / "group")
+        self.assertFalse((self.base / "group" / ".git").exists())
+
+    def test_workspace_that_groups_repositories_routes_by_file_and_cd(self):
+        group = self.base / "group"
+        child = group / "project"
+        child.mkdir(parents=True)
+        git(child, "init", "-q")
+        (child / "app.txt").write_text("one\n", encoding="utf-8")
+        commit(child)
+        self.assertEqual(self.decision(self.edit(group, child / "app.txt")), "deny")
+        self.assertEqual(self.decision(self.edit(group, group / "notes.md")), "allow")
+        self.assertEqual(self.decision(self.shell(group, 'cd "project"; echo x > app.txt')), "deny")
+        self.assertEqual(self.decision(self.shell(group, "cd project && git status")), "allow")
+        hooks.handle("claude", "prompt", None, {"cwd": str(group), "session_id": "s", "prompt": "hi"})
+        (child / "app.txt").write_text("two\n", encoding="utf-8")
+        reply = hooks.handle("claude", "stop", None, {"cwd": str(group), "session_id": "s"})
+        self.assertEqual(reply.get("decision"), "block")
+        self.assertIn("app.txt", reply["reason"])
+
+    def test_home_and_drive_root_never_get_a_repository(self):
+        self.assertIsNotNone(bootstrap.initialize_blocker(Path.home()))
+        self.assertIsNotNone(bootstrap.initialize_blocker(Path(Path.home().anchor)))
+
+
 class HookTests(Repository):
-    def test_outside_git_everything_is_allowed(self):
-        payload = {"tool_name": "Write", "tool_input": {"file_path": "x.txt"}}
-        self.assertEqual(hooks.handle("claude", "pre-tool-use", None, payload), {})
-        self.assertEqual(hooks.handle("claude", "stop", None, {}), {})
 
     def test_shell_gate_and_audit(self):
         root = hooks.repository(self.root)

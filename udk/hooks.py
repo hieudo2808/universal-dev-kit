@@ -43,6 +43,9 @@ DEVKIT_COMMAND = re.compile(r"devkit\.py[\"']?\s+([a-z][a-z-]*)")
 OWNER_COMMANDS = {"approve", "request-approval", "self-approve", "baseline", "verify", "evidence",
                   "complete", "archive", "cancel"}
 MAX_TRACKED_CHANGES = 5000
+# A shell command that starts by changing folder: cd "D:\x"; ... / Set-Location x / pushd x.
+LEADING_CD = re.compile(r"""^\s*(?:cd|chdir|pushd|Set-Location|sl)\s+(?:/d\s+)?(?:-LiteralPath\s+|-Path\s+)?"""
+                        r"""(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))""", re.IGNORECASE)
 # Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
 INTERNAL = re.compile(
     r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm)|\.universal-dev-kit[/\\]+secret|"
@@ -93,6 +96,57 @@ def session_of(payload: dict) -> str | None:
         if isinstance(value, str) and value:
             return value
     return None
+
+
+def _cd_target(command: str, base: Path) -> Path | None:
+    match = LEADING_CD.match(command)
+    if not match:
+        return None
+    folder = Path(next(group for group in match.groups() if group))
+    return folder if folder.is_absolute() else base / folder
+
+
+def _target(host: str, payload: dict, workspace: Path) -> Path | None:
+    """Where this tool call acts: the edited file, or the folder a shell command changes to."""
+    command = _shell_command(host, payload)
+    if command is not None:
+        return _cd_target(command, workspace)
+    paths = _paths(host, payload, workspace)
+    return paths[0] if paths else None
+
+
+def _no_git_reason(workspace: Path) -> str:
+    return (f"{workspace} has no Git repository yet. Start a task from this folder with {cli()} start ...: it "
+            "creates a local repository with a snapshot of the current files (no remote, nothing is pushed). "
+            "Answer directly if no change is needed.")
+
+
+def _outside_repository(host: str, payload: dict, place: Path | None) -> dict:
+    """A tool call that touches no Git repository. Gate it only inside a workspace that can get one."""
+    workspace = _context(payload, Path.cwd()).resolve()
+    if bootstrap.find_repository(workspace) or bootstrap.initialize_blocker(workspace):
+        return _no_objection(host)
+    command = _shell_command(host, payload)
+    if command is not None:
+        if place is not None and not place.resolve().is_relative_to(workspace):
+            return _no_objection(host)
+        decision, _ = shell_verdict(command, "idle", None)
+        return _deny(host, _no_git_reason(workspace)) if decision != "allow" else _no_objection(host)
+    if place is None:
+        return _deny(host, "The edit hook could not determine its destination. Use an edit tool that reports the target file.")
+    if place.resolve().is_relative_to(workspace):
+        return _deny(host, _no_git_reason(workspace))
+    return _no_objection(host)
+
+
+def _child_repositories(payload: dict) -> list[Path]:
+    workspace = _context(payload, Path.cwd())
+    roots = []
+    for child in bootstrap.child_repositories(workspace):
+        root = repository(child)
+        if root is not None:
+            roots.append(root)
+    return roots
 
 
 def _foreign(state: dict, session: str | None) -> bool:
@@ -383,18 +437,38 @@ def unapproved_changes(root: Path, payload: dict, state: dict) -> list[str]:
     return changed
 
 
+def _stop_children(host: str, payload: dict) -> dict:
+    """A workspace that groups several repositories: check each one this turn could have changed."""
+    if host == "antigravity" and payload.get("fullyIdle") is not True:
+        return {"decision": "allow"}
+    for child in _child_repositories(payload):
+        try:
+            state = status(child)
+        except WorkflowError:
+            continue
+        changed = unapproved_changes(child, payload, state)
+        if changed:
+            return _unapproved_reply(host, child, state, changed)
+    return _allow(host)
+
+
+def _unapproved_reply(host: str, root: Path, state: dict, changed: list[str]) -> dict:
+    shown = ", ".join(changed[:10]) + (" ..." if len(changed) > 10 else "")
+    _audit(root, {"event": "unapproved-change", "files": changed[:50], "phase": state["phase"]})
+    return {
+        "decision": "continue" if host == "antigravity" else "block",
+        "reason": (f"Universal Dev Kit: these files in {root.name} changed during this turn without an approved "
+                   f"task: {shown}. If you changed them, undo the change or start a task and ask for approval. "
+                   "If they are build or test output, suggest adding them to .gitignore. If the user changed them, "
+                   "say so."),
+    }
+
+
 def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
     allow = _allow(host)
     changed = unapproved_changes(root, payload, state)
     if changed:
-        shown = ", ".join(changed[:10]) + (" ..." if len(changed) > 10 else "")
-        _audit(root, {"event": "unapproved-change", "files": changed[:50], "phase": state["phase"]})
-        return {
-            "decision": "continue" if host == "antigravity" else "block",
-            "reason": (f"Universal Dev Kit: these files changed during this turn without an approved task: {shown}. "
-                       "If you changed them, undo the change or start a task and ask for approval. If they are "
-                       "build or test output, suggest adding them to .gitignore. If the user changed them, say so."),
-        }
+        return _unapproved_reply(host, root, state, changed)
     if _foreign(state, session_of(payload)):
         return allow
     if payload.get("stop_hook_active") or not state.get("needs_verification"):
@@ -443,10 +517,28 @@ NEXT_STEP = {
 }
 
 
-def _guidance(root: Path | None, host: str | None = None, session: str | None = None) -> str:
+def _workspace_note(payload: dict) -> str | None:
+    workspace = _context(payload, Path.cwd())
+    children = _child_repositories(payload)
+    if children:
+        names = ", ".join(child.name for child in children[:8])
+        return (f"This workspace groups several Git projects ({names}). Run devkit commands inside the project "
+                "you change; edits are checked against the repository that contains each file.")
+    try:
+        if not bootstrap.initialize_blocker(workspace.resolve()):
+            return ("This folder has no Git repository yet. Before the first change, start a task here: start "
+                    "creates a local repository (no remote, nothing is pushed).")
+    except OSError:
+        return None
+    return None
+
+
+def _guidance(root: Path | None, host: str | None = None, session: str | None = None,
+              payload: dict | None = None) -> str:
     lines = [f"Universal Dev Kit is active. Follow the universal-dev-kit skill. CLI: {cli()} (run it from the repository)."]
     if root is None:
-        return lines[0]
+        note = _workspace_note(payload or {})
+        return " ".join([lines[0], note] if note else lines)
     try:
         current = status(root)
     except (WorkflowError, OSError):
@@ -502,6 +594,9 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     text = user_message(host, payload)
     if root is not None:
         remember_turn(root, session)
+    else:
+        for child in _child_repositories(payload):
+            remember_turn(child, session)
     if root is not None and text is not None:
         # Without the user's text the pending request stays as it is.
         try:
@@ -509,7 +604,7 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
         except (WorkflowError, OSError):
             grant = None
     message = _grant_message(grant)
-    guidance = _guidance(root, host, session)
+    guidance = _guidance(root, host, session, payload)
     text = guidance if not message else message + " " + guidance
     return _context_reply(host, "prompt", text)
 
@@ -545,9 +640,18 @@ def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
     if event == "prompt":
         return _prompt(host, root, payload)
     if event == "session-start":
-        return _context_reply(host, event, _guidance(root, host, session_of(payload))) if root is not None else {}
-    if event == "pre-tool-use" and root is None:
-        return _no_objection(host)
+        return _context_reply(host, event, _guidance(root, host, session_of(payload), payload))
+    if event == "pre-tool-use":
+        workspace = _context(payload, Path.cwd())
+        place = _target(host, payload, workspace)
+        if place is not None:
+            found = bootstrap.find_repository(place)
+            if found is None or root is None or found.resolve() != root:
+                root = repository(found) if found else None
+        if root is None:
+            return _outside_repository(host, payload, place)
+    if root is None and event == "stop":
+        return _stop_children(host, payload)
     if root is None:
         return _allow(host) if host == "antigravity" else {}
     if event == "post-tool-use":

@@ -1,7 +1,7 @@
 # Universal Dev Kit
 
 Một quy trình phát triển dùng chung cho ba app desktop: **Claude app (tab Code),
-Codex app và Antigravity IDE**. Cài một lần ở cấp user, sau đó mọi repo Git đều tự
+Codex app và Antigravity IDE**. Cài một lần ở cấp user, sau đó mọi dự án đều tự
 dùng quy trình mà không cần nhắc: agent tự phân loại yêu cầu, viết spec, xin duyệt
 trong chat, triển khai, kiểm chứng, lưu bằng chứng và archive.
 
@@ -54,7 +54,13 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
 
 1. **Khởi động.** Hook `SessionStart` và `UserPromptSubmit` đưa chỉ dẫn, đường dẫn
    CLI và pha hiện tại vào ngữ cảnh mỗi session.
-2. **Bắt đầu task.** `start` tạo branch `udk/<task>`. Nếu worktree đang có thay
+2. **Bắt đầu task.** Thư mục chưa có Git thì `start` tự `git init` một repo chỉ
+   nằm trên máy (không remote, không push), commit một bản chụp các file hiện có, bỏ
+   qua thư mục sinh ra như `node_modules`, `dist`, `.venv` qua `.git/info/exclude`.
+   `start` từ chối với thư mục home, gốc ổ đĩa, thư mục hệ thống, thư mục chứa nhiều
+   repo, hoặc thư mục quá lớn (trên 5000 file hay 200 MB) và hỏi bạn. Workspace chứa
+   nhiều repo (ví dụ `D:\Code`) thì mỗi lần sửa được xét theo repo chứa file đó.
+   `start` tạo branch `udk/<task>`. Nếu worktree đang có thay
    đổi chưa commit, agent hỏi bạn (stash, mang theo bằng `--carry-changes`, hay
    dừng). `start` dò lệnh kiểm chứng từ project (Node, pytest, cargo, go, dotnet;
    Unity được nhắc cấu hình) và ghi vào `checks.json`. Với Node, trình chạy lấy từ

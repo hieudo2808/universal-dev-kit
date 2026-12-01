@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -17,6 +18,124 @@ LOCAL_PATHS = ("/openspec/", "/fast-track/", "/.universal-dev-kit/")
 
 class BootstrapError(Exception):
     """The repository cannot be prepared without a decision from the user."""
+
+
+# Generated folders kept out of the first local commit. Written to .git/info/exclude, never to the project.
+LOCAL_EXCLUDES = ("node_modules/", ".venv/", "venv/", "__pycache__/", "*.pyc", ".next/", ".nuxt/", ".cache/",
+                  "coverage/", "dist/", "build/", "target/", ".gradle/", ".vs/", ".idea/", "*.log", ".DS_Store",
+                  "Thumbs.db")
+UNITY_EXCLUDES = ("/Library/", "/Temp/", "/Logs/", "/obj/", "/UserSettings/")
+MAX_INITIAL_FILES = 5000
+MAX_INITIAL_BYTES = 200 * 1024 * 1024
+SKIP_SCAN = {"node_modules", ".venv", "venv", "__pycache__", "Library", "dist", "build", "target", ".git"}
+
+
+def find_repository(path: Path) -> Path | None:
+    """The working tree that contains ``path``, found by walking up to a .git entry (no Git process)."""
+    try:
+        current = path.resolve()
+    except (OSError, RuntimeError):
+        return None
+    while not current.exists() and current.parent != current:
+        current = current.parent
+    if current.is_file():
+        current = current.parent
+    for folder in (current, *current.parents):
+        if (folder / ".git").exists():
+            return folder
+    return None
+
+
+def child_repositories(path: Path, depth: int = 2, limit: int = 20) -> list[Path]:
+    """Git repositories directly inside ``path`` (a workspace that groups several projects)."""
+    found: list[Path] = []
+    level = [path]
+    for _ in range(depth):
+        following = []
+        for folder in level:
+            try:
+                entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_dir(follow_symlinks=False) or entry.name in SKIP_SCAN or entry.name.startswith("."):
+                    continue
+                child = Path(entry.path)
+                if (child / ".git").exists():
+                    found.append(child)
+                    if len(found) >= limit:
+                        return found
+                else:
+                    following.append(child)
+        level = following
+    return found
+
+
+def _system_folders() -> list[Path]:
+    names = [os.environ.get(key) for key in ("WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData")]
+    folders = [Path(name) for name in names if name]
+    if os.name != "nt":
+        folders += [Path(name) for name in ("/bin", "/etc", "/usr", "/var", "/opt", "/System", "/Library")]
+    return folders
+
+
+def initialize_blocker(path: Path) -> str | None:
+    """Why a folder must not get an automatic local repository, or None when it can."""
+    try:
+        folder = path.resolve()
+    except (OSError, RuntimeError):
+        return f"{path} cannot be resolved."
+    if not folder.is_dir():
+        return f"{folder} is not a folder."
+    if find_repository(folder):
+        return None if find_repository(folder) == folder else f"{folder} is already inside a Git repository."
+    home = Path.home().resolve()
+    if folder.parent == folder or folder == home or home.is_relative_to(folder):
+        return f"{folder} is a drive root or your home folder. Open the project folder itself."
+    if any(folder == item or folder.is_relative_to(item) for item in _system_folders()):
+        return f"{folder} is a system folder."
+    if disabled(folder):
+        return f"Universal Dev Kit is turned off for {folder}."
+    children = child_repositories(folder)
+    if children:
+        shown = ", ".join(child.name for child in children[:5])
+        return (f"{folder} groups several projects that already have Git ({shown}). Work inside one of them, or ask "
+                "the user which folder this change belongs to.")
+    return None
+
+
+def initialize(path: Path) -> Path:
+    """Create a local Git repository with one snapshot commit of the existing files. Nothing is pushed."""
+    reason = initialize_blocker(path)
+    if reason:
+        raise BootstrapError(reason)
+    root = path.resolve()
+    if (root / ".git").exists():
+        return root
+    _git(root, "init", "-q")
+    try:
+        exclude = root / ".git" / "info" / "exclude"
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        patterns = LOCAL_EXCLUDES + (UNITY_EXCLUDES if (root / "ProjectSettings").is_dir() else ())
+        with exclude.open("a", encoding="utf-8") as stream:
+            stream.write("# universal-dev-kit: generated folders kept out of the local snapshot\n")
+            stream.write("\n".join(patterns) + "\n")
+        names = [os.fsdecode(name) for name in
+                 _git(root, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0") if name]
+        size = sum((root / name).stat().st_size for name in names if (root / name).is_file())
+        if len(names) > MAX_INITIAL_FILES or size > MAX_INITIAL_BYTES:
+            raise BootstrapError(
+                f"{root} has {len(names)} files ({size // (1024 * 1024)} MB) outside the usual build folders. "
+                "Ask the user which folders to leave out (a .gitignore) before creating the local repository.")
+        if names:
+            _git(root, "add", "-A")
+            identity = _git(root, "config", "user.email", check=False).stdout.strip()
+            author = [] if identity else ["-c", "user.name=Universal Dev Kit", "-c", "user.email=udk@localhost"]
+            _git(root, *author, "commit", "-q", "-m", "Snapshot of the project before Universal Dev Kit tasks")
+    except Exception:
+        shutil.rmtree(root / ".git", ignore_errors=True)
+        raise
+    return root
 
 
 def _git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
