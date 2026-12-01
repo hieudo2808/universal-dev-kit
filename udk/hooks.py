@@ -725,16 +725,106 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     return _context_reply(host, "prompt", guidance if not message else message + " " + guidance)
 
 
+# Fields UDK relies on, per app and event ("*" applies to every event). A missing field means the
+# app changed its hook data and UDK's checks may be wrong for it.
+EXPECTED = {
+    "claude": {"*": ("session_id", "cwd"), "prompt": ("prompt",), "pre-tool-use": ("tool_name", "tool_input"),
+               "step": ("tool_calls",)},
+    "codex": {"*": ("session_id", "cwd"), "prompt": ("prompt",), "pre-tool-use": ("tool_name", "tool_input"),
+              "step": ("tool_name", "tool_input")},
+    "antigravity": {"*": ("conversationId", "workspacePaths"), "prompt": ("invocationNum",),
+                    "pre-tool-use": ("toolCall",), "stop": ("fullyIdle",)},
+}
+
+
+def _diagnostics_on() -> bool:
+    return os.environ.get("UDK_DIAGNOSTICS", "").lower() != "off"
+
+
+def _diagnose(host: str, event: str, payload: dict) -> None:
+    """Record, without values, a payload that lacks a field UDK relies on."""
+    if not _diagnostics_on():
+        return
+    table = EXPECTED.get(host, {})
+    missing = [field for field in (*table.get("*", ()), *table.get(event, ())) if field not in payload]
+    if not missing:
+        return
+    try:
+        path = consent.home() / "diagnostics.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({"at": time.time(), "host": host, "event": event, "missing": missing,
+                                     "keys": sorted(str(key) for key in payload)[:40]}) + "\n")
+    except OSError:
+        pass
+
+
+def _diagnostic_warning(host: str) -> str | None:
+    """A one-time warning about diagnostics for this app that the agent has not been told about."""
+    if not _diagnostics_on():
+        return None
+    home = consent.home()
+    try:
+        lines = (home / "diagnostics.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    shown_path = home / "diagnostics-shown.json"
+    try:
+        shown = json.loads(shown_path.read_text(encoding="utf-8"))
+        shown = shown if isinstance(shown, dict) else {}
+    except (OSError, ValueError):
+        shown = {}
+    fresh = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("host") == host and entry.get("at", 0) > shown.get(host, 0):
+            fresh.append(entry)
+    if not fresh:
+        return None
+    shown[host] = max(entry["at"] for entry in fresh)
+    try:
+        shown_path.write_text(json.dumps(shown), encoding="utf-8")
+    except OSError:
+        pass
+    problems = sorted({f"{entry.get('event')} without {', '.join(entry.get('missing', []))}" for entry in fresh})
+    return (f"Universal Dev Kit warning: {host} sent hook data UDK does not expect ({'; '.join(problems[:3])}). "
+            "The app may have changed and UDK's checks may be wrong here. Tell the user and suggest running "
+            f"{cli()} doctor.")
+
+
+def _with_warning(host: str, event: str, reply: dict) -> dict:
+    warning = _diagnostic_warning(host)
+    if not warning:
+        return reply
+    steps = reply.get("injectSteps")
+    if isinstance(steps, list) and steps and isinstance(steps[0], dict) and "ephemeralMessage" in steps[0]:
+        steps[0]["ephemeralMessage"] = warning + " " + steps[0]["ephemeralMessage"]
+        return reply
+    inner = reply.get("hookSpecificOutput")
+    if isinstance(inner, dict) and "additionalContext" in inner:
+        inner["additionalContext"] = warning + " " + inner["additionalContext"]
+        return reply
+    if reply:
+        return reply
+    name = "step" if event in ("step", "post-tool-use") or (host == "antigravity" and event == "prompt") else event
+    return _context_reply(host, name, warning)
+
+
 def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
     """Answer one native hook event. ``root`` is the repository of the workspace, or None."""
     if not isinstance(payload, dict):
         return _deny(host, "Expected a native edit payload.") if event == "pre-tool-use" else {}
+    _diagnose(host, event, payload)
     if event == "prompt":
-        return _prompt(host, root, payload)
+        return _with_warning(host, event, _prompt(host, root, payload))
     if event == "session-start":
-        return _context_reply(host, event, _guidance(root, host, session_of(payload), payload))
+        return _with_warning(host, event, _context_reply(host, event, _guidance(root, host, session_of(payload),
+                                                                                  payload)))
     if event == "pre-tool-use":
         return _pre_tool_use(host, root, payload)
     if event in ("step", "post-tool-use"):
-        return _step(host, root, payload)
+        return _with_warning(host, event, _step(host, root, payload))
     return _stop(host, root, payload)

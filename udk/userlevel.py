@@ -23,6 +23,8 @@ import json
 import os
 import re
 import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 MARKER = re.compile(r'devkit\.py"?\s+hook\s+--host\b')  # Current and earlier command forms.
@@ -176,10 +178,14 @@ def _codex_features(path: Path, remove: bool) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+CANARY = ("If the context after a user message does not contain \"Universal Dev Kit is active\", tell the user "
+          "that the Universal Dev Kit hooks are not running in this app and suggest `python devkit.py doctor`.")
+
+
 def _pointer(kit: Path) -> str:
     return (f"For any task in a Git repository, read and follow "
             f"`{(kit / 'skills/universal-dev-kit/SKILL.md').as_posix()}` before changing files. "
-            f"Run its CLI as `python \"{(kit / 'devkit.py').as_posix()}\"`.")
+            f"Run its CLI as `python \"{(kit / 'devkit.py').as_posix()}\"`. {CANARY}")
 
 
 def _skill(kit: Path) -> str:
@@ -281,7 +287,8 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
         changed[host] = files
     skill = home / ".agents" / "skills" / PLUGIN / "SKILL.md"
     if remove:
-        if not _uses_shared_skill(home) and skill.is_file() and _pointer(kit) in skill.read_text(encoding="utf-8"):
+        if (not _uses_shared_skill(home) and skill.is_file()
+                and (kit / "devkit.py").as_posix() in skill.read_text(encoding="utf-8")):
             shutil.rmtree(skill.parent)
     elif {"claude", "codex"} & set(hosts):  # Antigravity carries its own copy in the plugin.
         skill.parent.mkdir(parents=True, exist_ok=True)
@@ -289,3 +296,111 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
     return {"hosts": changed, "skill": str(skill) if skill.is_file() else None, "removed": remove,
             "note": "Restart each app. Codex and Antigravity ask you to trust new hooks; Claude may ask you to "
                     "review hook changes. Disable this kit's own repository with config --disable-repo."}
+
+
+def _installed_commands(home: Path) -> dict[str, dict[str, tuple[str, Path | None]]]:
+    """The hook commands each app would run, read from its own config: host -> event -> (command, folder)."""
+    found: dict[str, dict[str, tuple[str, Path | None]]] = {}
+    windows = os.name == "nt"
+    for host, path in (("claude", home / ".claude" / "settings.json"), ("codex", home / ".codex" / "hooks.json")):
+        try:
+            groups = _load(path).get("hooks", {})
+        except UserLevelError:
+            groups = {}
+        events = {}
+        for event, entries in (groups.items() if isinstance(groups, dict) else []):
+            for entry in (entries if isinstance(entries, list) else []):
+                for handler in ((entry.get("hooks") or []) if isinstance(entry, dict) else []):
+                    if not isinstance(handler, dict):
+                        continue
+                    command = handler.get("commandWindows") if windows and handler.get("commandWindows") \
+                        else handler.get("command")
+                    if isinstance(command, str) and MARKER.search(command):
+                        events[event] = (command, None)
+        if events:
+            found[host] = events
+    plugin = home / ".gemini" / "config" / "plugins" / PLUGIN
+    try:
+        spec = _load(plugin / "hooks.json").get(PLUGIN, {})
+    except UserLevelError:
+        spec = {}
+    events = {}
+    for event, entries in (spec.items() if isinstance(spec, dict) else []):
+        for entry in (entries if isinstance(entries, list) else []):
+            for handler in (entry.get("hooks", [entry]) if isinstance(entry, dict) else []):
+                command = handler.get("command") if isinstance(handler, dict) else None
+                if isinstance(command, str) and ANTIGRAVITY_LAUNCHER in command:
+                    events[event] = (command, plugin)
+    if events:
+        found["antigravity"] = events
+    return found
+
+
+def _probes(host: str, repo: Path) -> list[tuple[str, dict, str]]:
+    """(event, payload, expectation) per app: UDK context on a prompt, a denied edit, valid Stop JSON."""
+    target = str(repo / "app.txt")
+    if host == "antigravity":
+        base = {"workspacePaths": [str(repo)], "conversationId": "udk-doctor"}
+        return [("PreInvocation", {**base, "invocationNum": 0, "lastUserInput": "doctor"}, "context"),
+                ("PreToolUse", {**base, "toolCall": {"name": "write_to_file", "args": {"TargetFile": target}}}, "deny"),
+                ("Stop", {**base, "fullyIdle": True, "terminationReason": "model_stop"}, "json")]
+    base = {"session_id": "udk-doctor", "cwd": str(repo)}
+    edit = ({"tool_name": "Write", "tool_input": {"file_path": target}} if host == "claude" else
+            {"tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Update File: app.txt\n"
+                                                                   "*** End Patch\n"}})
+    return [("UserPromptSubmit", {**base, "prompt": "doctor"}, "context"),
+            ("PreToolUse", {**base, **edit}, "deny"),
+            ("Stop", {**base, "stop_hook_active": False}, "json")]
+
+
+def _antigravity_version() -> str | None:
+    package = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Antigravity IDE" / "resources" / "app" / "package.json"
+    try:
+        return json.loads(package.read_text(encoding="utf-8-sig")).get("version")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def self_test(home: Path | None = None) -> dict:
+    """Run every installed app's hook commands, as the app would, against a throwaway repository."""
+    home = home or Path.home()
+    installed = _installed_commands(home)
+    report: dict = {"hosts": {}, "antigravity_version": _antigravity_version()}
+    with tempfile.TemporaryDirectory(prefix="udk-doctor-") as temporary:
+        repo = Path(temporary, "repo")
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
+        (repo / "app.txt").write_text("doctor\n", encoding="utf-8")
+        environment = {**os.environ, "UDK_HOME": str(Path(temporary, "udk-home"))}
+        for host in HOSTS:
+            if host not in installed:
+                report["hosts"][host] = {"installed": False, "ok": None, "checks": []}
+                continue
+            checks = []
+            for event, payload, expect in _probes(host, repo):
+                command, folder = installed[host].get(event, (None, None))
+                if command is None:
+                    checks.append({"event": event, "ok": False, "detail": "no UDK hook installed for this event"})
+                    continue
+                argv = ["cmd", "/c", command] if os.name == "nt" else ["sh", "-c", command]
+                try:
+                    result = subprocess.run(argv, cwd=folder or repo, input=json.dumps(payload), capture_output=True,
+                                            text=True, encoding="utf-8", env=environment, timeout=60)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    checks.append({"event": event, "ok": False, "detail": f"could not run: {error}"})
+                    continue
+                problem = None
+                try:
+                    reply = json.loads(result.stdout or "{}")
+                except ValueError:
+                    reply, problem = None, "output is not JSON"
+                if result.returncode:
+                    problem = f"exit code {result.returncode}: {(result.stderr or result.stdout).strip()[-300:]}"
+                elif reply is not None and expect == "context" and "Universal Dev Kit" not in result.stdout:
+                    problem = "the prompt hook returned no UDK context"
+                elif reply is not None and expect == "deny" and '"deny"' not in result.stdout:
+                    problem = "an edit before any task was not denied"
+                checks.append({"event": event, "ok": problem is None, "detail": problem or "ok"})
+            report["hosts"][host] = {"installed": True, "ok": all(check["ok"] for check in checks), "checks": checks}
+    report["ok"] = all(item["ok"] is not False for item in report["hosts"].values())
+    return report

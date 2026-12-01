@@ -39,6 +39,10 @@ nhắn chuyển tiếp từ session khác thường có thẻ hay tiền tố n�
   Kiểm tra sau mỗi bước vẫn thấy file trong repo bị đổi, nhưng chỉ sau khi đã đổi.
 - Mỗi task gắn với một chat; chat khác không sửa được file trong repo cho tới khi
   người dùng xác nhận `takeover`.
+- Hook không tự biết nó có còn được gọi hay không. Rule của mỗi app dặn agent báo người
+  dùng khi thiếu dòng "Universal Dev Kit is active"; `devkit.py doctor` chạy thử lệnh hook
+  đã cài; dữ liệu thiếu trường cần thiết được ghi vào `diagnostics.jsonl` và báo một lần.
+  `doctor` chỉ chứng minh lệnh chạy được, không chứng minh app còn gọi tới nó.
 
 ## Kiểm thử
 

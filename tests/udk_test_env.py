@@ -10,3 +10,5 @@ if "UDK_TEST_HOME" not in os.environ:
     atexit.register(shutil.rmtree, folder, True)
     os.environ["UDK_TEST_HOME"] = folder
     os.environ["UDK_HOME"] = folder
+    # Most tests send partial payloads on purpose; the diagnostics tests turn this back on.
+    os.environ["UDK_DIAGNOSTICS"] = "off"

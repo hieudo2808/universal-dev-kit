@@ -115,6 +115,23 @@ Ngoài ra:
   nó xảy ra, không thấy file nằm trong `.gitignore` hay ngoài workspace. Muốn chặn
   tuyệt đối cần sandbox hoặc quyền của host.
 
+## Khi app cập nhật hoặc cài đặt hỏng
+
+App có thể cập nhật và làm hook ngừng chạy hoặc đổi dữ liệu. UDK có ba cách để bạn biết:
+
+- **Agent tự báo.** Rule cài cho mỗi app dặn agent: nếu sau tin nhắn của bạn không thấy
+  "Universal Dev Kit is active" thì báo bạn là hook UDK không chạy. Rule do app nạp riêng,
+  không qua hook, nên vẫn có tác dụng khi hook chết.
+- **Cảnh báo dữ liệu lạ.** Hook kiểm tra các trường nó cần (`session_id`, `tool_input`,
+  `toolCall`…). Thiếu trường nào thì ghi vào `~/.universal-dev-kit/diagnostics.jsonl`
+  (chỉ tên trường, không có nội dung) và agent được nhắc báo bạn một lần.
+- **Tự kiểm tra:** `python devkit.py doctor` chạy đúng lệnh hook đã cài của từng app với
+  dữ liệu mẫu trong một repo tạm, báo app nào ổn, app nào hỏng và lý do, và thoát mã khác 0
+  nếu có app hỏng. Nó cũng in phiên bản Antigravity.
+
+Gặp lỗi thì chạy lại `install-user` cho app đó rồi khởi động lại app. Cần tắt ngay thì
+dùng `install-user --remove`, file `.udk-off`, hoặc `config --disable-repo`.
+
 ## Tìm skill
 
 ~~~powershell

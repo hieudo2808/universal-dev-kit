@@ -410,6 +410,7 @@ def main() -> int:
             proposal["written"] = bootstrap.write_checks(project, proposal) if args.write else False
             _json(proposal)
         elif command == "doctor":
+            hooks_report = userlevel.self_test()
             _json({
                 "python": sys.executable,
                 "git": shutil.which("git"),
@@ -418,7 +419,15 @@ def main() -> int:
                 },
                 "user_home": str(consent.home()),
                 "verified_sources": catalog.check_sources(KIT),
+                "apps": hooks_report["hosts"],
+                "antigravity_version": hooks_report["antigravity_version"],
+                "apps_ok": hooks_report["ok"],
             })
+            if not hooks_report["ok"]:
+                failing = [name for name, item in hooks_report["hosts"].items() if item["ok"] is False]
+                print(f"Universal Dev Kit: hooks failing for {', '.join(failing)}. See 'apps' above; reinstall with "
+                      "install-user and restart the app.", file=sys.stderr)
+                return 1
         elif command in {"discover", "search", "select", "read-skill"}:
             _json(_capability_command(args))
         elif command == "sources":

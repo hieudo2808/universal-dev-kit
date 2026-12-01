@@ -561,6 +561,66 @@ class ScopeTests(Repository):
         self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
 
 
+class HealthCheckTests(Repository):
+    """Ways UDK notices that an app's hooks stopped working."""
+
+    def setUp(self):
+        super().setUp()
+        scope = tempfile.TemporaryDirectory(prefix="udk-health-")
+        self.addCleanup(scope.cleanup)
+        self.home = Path(scope.name).resolve()
+        udk = patch.dict(os.environ, {"UDK_HOME": str(self.home / "udk"), "UDK_DIAGNOSTICS": "on"})
+        udk.start()
+        self.addCleanup(udk.stop)
+
+    def test_installed_rules_tell_the_agent_to_warn(self):
+        userlevel.install(KIT, userlevel.HOSTS, home=self.home)
+        plugin = self.home / ".gemini/config/plugins/universal-dev-kit"
+        for path in (self.home / ".claude/rules/universal-dev-kit.md", self.home / ".codex/AGENTS.md",
+                     self.home / ".agents/AGENTS.md", plugin / "rules/AGENTS.md",
+                     self.home / ".agents/skills/universal-dev-kit/SKILL.md"):
+            self.assertIn("hooks are not running", path.read_text(encoding="utf-8"), path)
+        self.assertIn("hooks are not running", (KIT / "skills/universal-dev-kit/SKILL.md").read_text(encoding="utf-8"))
+
+    def test_missing_field_is_recorded_and_warned_once(self):
+        reply = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "prompt": "hi"})
+        text = reply["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("session_id", text)
+        self.assertIn("doctor", text)
+        record = (self.home / "udk/diagnostics.jsonl").read_text(encoding="utf-8")
+        self.assertIn('"missing": ["session_id"]', record)
+        self.assertNotIn("hi", json.loads(record.splitlines()[0])["keys"])  # Key names only, never values.
+        full = {"cwd": str(self.root), "session_id": "s", "prompt": "hi"}
+        self.assertNotIn("warning", hooks.handle("claude", "prompt", self.root, full)["hookSpecificOutput"]
+                         ["additionalContext"])
+
+    def test_warning_reaches_a_step_with_no_other_message(self):
+        hooks.handle("codex", "pre-tool-use", self.root, {"session_id": "s", "cwd": str(self.root), "tool_name": "Bash"})
+        reply = hooks.handle("codex", "step", self.root, {"session_id": "s", "cwd": str(self.root),
+                                                           "tool_name": "Bash", "tool_input": {"cmd": "ls"}})
+        self.assertIn("tool_input", reply["hookSpecificOutput"]["additionalContext"])
+
+    def test_doctor_reports_working_and_broken_apps(self):
+        userlevel.install(KIT, userlevel.HOSTS, home=self.home)
+        report = userlevel.self_test(self.home)
+        self.assertTrue(report["ok"], report)
+        self.assertEqual({name: item["ok"] for name, item in report["hosts"].items()},
+                         {"claude": True, "codex": True, "antigravity": True})
+        settings = self.home / ".claude/settings.json"
+        broken = settings.read_text(encoding="utf-8").replace("devkit.py hook", "missing-devkit.py hook")
+        settings.write_text(broken, encoding="utf-8")
+        report = userlevel.self_test(self.home)
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["hosts"]["claude"]["ok"])
+        self.assertTrue(report["hosts"]["codex"]["ok"])
+        self.assertIn("exit code", report["hosts"]["claude"]["checks"][0]["detail"])
+
+    def test_doctor_without_installation(self):
+        report = userlevel.self_test(self.home)
+        self.assertTrue(report["ok"])
+        self.assertEqual({item["installed"] for item in report["hosts"].values()}, {False})
+
+
 class CodexScopeTests(unittest.TestCase):
     """A chat whose own folder is not the repository it works in (Codex scratch threads)."""
 
