@@ -96,6 +96,15 @@ def _system_folders() -> list[Path]:
     return folders
 
 
+def app_scratch(folder: Path) -> bool:
+    """A folder an app creates for chats that are not opened on a project (Codex: ~/Documents/Codex/...)."""
+    try:
+        scratch = (Path.home() / "Documents" / "Codex").resolve()
+        return folder.resolve().is_relative_to(scratch)
+    except (OSError, RuntimeError):
+        return False
+
+
 def initialize_blocker(path: Path) -> str | None:
     """Why a folder must not get an automatic local repository, or None when it can."""
     try:
@@ -104,6 +113,9 @@ def initialize_blocker(path: Path) -> str | None:
         return f"{path} cannot be resolved."
     if not folder.is_dir():
         return f"{folder} is not a folder."
+    if app_scratch(folder):
+        return (f"{folder} is the app's scratch folder for this chat, not a project. Work in the project's own "
+                "folder instead.")
     if find_repository(folder):
         return f"{folder} already belongs to a Git repository."
     home = Path.home().resolve()

@@ -273,6 +273,14 @@ def _workflow_command(args: argparse.Namespace) -> int:
     created: list[str] = []
     if args.command == "start":
         project, created = _start_project(args)
+    elif args.command == "status":
+        try:
+            project = _project(args.project)
+        except workflow.NoRepository as error:
+            note = ("This is the app's scratch folder for this chat, not a project. Work in the project's own folder."
+                    if bootstrap.app_scratch(Path(args.project or Path.cwd())) else str(error))
+            _state({"phase": "idle", "task": None, "spec": None, "repository": None, "message": note}, args.json)
+            return int(args.require_done)
     else:
         project = _project(args.project)
     if args.command == "start":

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from udk import archive, bootstrap, consent, hooks, policy, userlevel, workflow
 
@@ -558,6 +559,66 @@ class ScopeTests(Repository):
         workflow.request_approval(self.root, "task")
         hooks.handle("claude", "prompt", self.root, self.payload("A", prompt=f"{note}\nduyệt"))
         self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+
+
+class CodexScopeTests(unittest.TestCase):
+    """A chat whose own folder is not the repository it works in (Codex scratch threads)."""
+
+    def setUp(self):
+        scope = tempfile.TemporaryDirectory(prefix="udk-codex-")
+        self.addCleanup(scope.cleanup)
+        self.base = Path(scope.name).resolve()
+        home = self.base / "home"
+        environment = patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.thread = home / "Documents" / "Codex" / "2026-12-01" / "some-thread"
+        (self.thread / "outputs").mkdir(parents=True)
+        (self.thread / "work").mkdir()
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        (self.repo / "app.txt").write_text("one\n", encoding="utf-8")
+        commit(self.repo)
+
+    def payload(self, **extra):
+        return {"cwd": str(self.thread), "session_id": "s", **extra}
+
+    def test_scratch_folder_is_never_given_a_repository(self):
+        self.assertIn("scratch folder", bootstrap.initialize_blocker(self.thread))
+        with self.assertRaises(bootstrap.BootstrapError):
+            bootstrap.initialize(self.thread)
+        self.assertFalse((self.thread / ".git").exists())
+        text = hooks.handle("codex", "prompt", None, self.payload(prompt="hi"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("scratch folder", text)
+        self.assertNotIn("no Git repository yet", text)
+
+    def test_status_outside_git_is_readable(self):
+        for folder in (self.thread, self.base / "plain"):
+            folder.mkdir(exist_ok=True)
+            result = subprocess.run([sys.executable, "-B", str(KIT / "devkit.py"), "status", "--json"], cwd=folder,
+                                    capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["phase"], "idle")
+            self.assertNotIn("rev-parse", result.stdout + result.stderr)
+
+    def test_repository_touched_by_shell_workdir_is_watched_this_turn(self):
+        hooks.handle("codex", "prompt", None, self.payload(prompt="hi"))
+        shell = self.payload(tool_name="Bash", tool_input={"cmd": "echo two > app.txt", "workdir": str(self.repo)})
+        self.assertEqual(hooks.handle("codex", "pre-tool-use", None, shell), {})
+        (self.repo / "app.txt").write_text("two\n", encoding="utf-8")
+        self.assertIn("app.txt", json.dumps(hooks.handle("codex", "step", None, shell)))
+        self.assertEqual(hooks.handle("codex", "stop", None, self.payload())["decision"], "block")
+        hooks.handle("codex", "prompt", None, self.payload(prompt="next turn"))
+        self.assertEqual(hooks._watched(self.payload(), None), [])  # Each turn starts from the workspace.
+
+    def test_repository_touched_by_an_edit_tool_is_watched(self):
+        hooks.handle("claude", "prompt", None, self.payload(prompt="hi"))
+        edit = self.payload(tool_name="Write", tool_input={"file_path": str(self.repo / "app.txt")})
+        self.assertEqual(hooks.handle("claude", "pre-tool-use", None, edit)["hookSpecificOutput"]["permissionDecision"],
+                         "deny")
+        (self.repo / "other.txt").write_text("written another way\n", encoding="utf-8")
+        self.assertIn("other.txt", json.dumps(hooks.handle("claude", "step", None, self.payload())))
 
 
 class NoGitTests(unittest.TestCase):

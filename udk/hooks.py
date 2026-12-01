@@ -179,9 +179,9 @@ def repository(path: Path) -> Path | None:
     return None if bootstrap.disabled(root) else root
 
 
-def _watched(payload: dict, root: Path | None) -> list[Path]:
-    """Folders whose changes this turn are checked: the workspace repository, the repositories a
-    grouping workspace contains, or a workspace folder that has no Git yet."""
+def _workspace_places(payload: dict, root: Path | None) -> list[Path]:
+    """The workspace repository, the repositories a grouping workspace contains, or a workspace
+    folder that has no Git yet."""
     if root is not None:
         return [root]
     workspace = _context(payload, Path.cwd())
@@ -193,6 +193,62 @@ def _watched(payload: dict, root: Path | None) -> list[Path]:
         return [] if bootstrap.initialize_blocker(folder) else [folder]
     except OSError:
         return []
+
+
+def _touched_file(session: str | None) -> Path:
+    key = hashlib.sha256((session or "default").encode("utf-8")).hexdigest()[:16]
+    return consent.home() / "touched" / f"{key}.json"
+
+
+def _touched(session: str | None) -> list[Path]:
+    try:
+        return [Path(item) for item in json.loads(_touched_file(session).read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _watched(payload: dict, root: Path | None) -> list[Path]:
+    """Folders whose changes this turn are checked: the workspace places plus every repository
+    the chat touched this turn through an edit tool or a shell working folder."""
+    places = _workspace_places(payload, root)
+    return places + [item for item in _touched(session_of(payload)) if item not in places]
+
+
+def _working_folder(host: str, payload: dict) -> Path | None:
+    """The folder a shell command runs in, when the host reports it (Codex workdir, Antigravity Cwd)."""
+    if host == "codex":
+        folder = _object(payload.get("tool_input")).get("workdir")
+    elif host == "antigravity":
+        folder = _object(_object(payload.get("toolCall")).get("args")).get("Cwd")
+    else:
+        folder = None
+    return Path(folder) if isinstance(folder, str) and folder else None
+
+
+def _touch(host: str, root: Path | None, payload: dict) -> None:
+    """Before a tool runs: start watching a repository it acts in that the workspace does not cover."""
+    command = _shell_command(host, payload)
+    if command is not None:
+        folder = _working_folder(host, payload)
+        targets = [folder] if folder else []
+    else:
+        targets = _paths(host, payload, _context(payload, Path.cwd()))
+    session = session_of(payload)
+    known = _watched(payload, root)
+    added = []
+    for target in targets:
+        place = repository(target)
+        if place is None or place in known or place in added:
+            continue
+        remember_turn(place, session)  # Baseline now, before the tool changes anything.
+        added.append(place)
+    if added:
+        try:
+            path = _touched_file(session)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps([str(item) for item in _touched(session) + added]), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def _git_file(root: Path, name: str) -> Path:
@@ -499,6 +555,7 @@ def _edit_in_repository(host: str, root: Path, payload: dict, path: Path) -> dic
 
 
 def _pre_tool_use(host: str, root: Path | None, payload: dict) -> dict:
+    _touch(host, root, payload)
     command = _shell_command(host, payload)
     if command is not None:
         return _pre_shell(host, root, payload, command)
@@ -586,7 +643,12 @@ def _workspace_note(payload: dict) -> str | None:
         return (f"This workspace groups several Git projects ({names}). Run devkit commands inside the project "
                 "you change. Changes in every project are checked after each step.")
     try:
-        if not bootstrap.initialize_blocker(workspace.resolve()):
+        folder = workspace.resolve()
+        if bootstrap.app_scratch(folder):
+            return ("This chat runs in the app's own scratch folder, not in a project. Do not create a repository "
+                    "here: work in the project's folder (for example one the user attached), and run devkit "
+                    "commands there. A repository you edit or run commands in is checked from then on.")
+        if not bootstrap.initialize_blocker(folder):
             return ("This folder has no Git repository yet. Before the first change, start a task here: start "
                     "creates a local repository (no remote, nothing is pushed).")
     except OSError:
@@ -644,6 +706,10 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     if host == "antigravity" and payload.get("invocationNum", 0) != 0:
         return _step(host, root, payload)  # A later model call in the same turn: the step check.
     session = session_of(payload)
+    try:
+        _touched_file(session).unlink(missing_ok=True)  # A new turn: start from the workspace again.
+    except OSError:
+        pass
     for place in _watched(payload, root):
         remember_turn(place, session)
     grant = None

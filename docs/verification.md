@@ -18,6 +18,14 @@ nhắn chuyển tiếp từ session khác thường có thẻ hay tiền tố n�
   sau mỗi bước. File ngoài workspace, home, gốc ổ đĩa và thư mục hệ thống không bị gác.
 - Workspace chứa nhiều repo: công cụ sửa file được xét theo repo chứa file; sau mỗi
   bước và khi dừng, mọi repo con đều được kiểm tra.
+- Repo nằm ngoài workspace mà agent động tới (sửa file bằng công cụ sửa, hoặc chạy lệnh
+  shell có thư mục làm việc trong repo: `workdir` của Codex, `Cwd` của Antigravity) được
+  kiểm tra từ lúc đó tới hết lượt. Mốc của repo được lấy ngay trước lần động tới đầu tiên.
+  Công cụ shell của Claude không báo thư mục làm việc, nên với Claude chỉ công cụ sửa
+  file thêm repo vào danh sách.
+- Thư mục tạm của Codex cho chat không mở project (`~/Documents/Codex/...`) không bao
+  giờ được `git init`; chỉ dẫn bảo agent làm việc trong thư mục dự án. `status` chạy
+  ngoài repo Git trả IDLE kèm lời giải thích thay vì lỗi Git.
 - Trước khi được duyệt, công cụ sửa file chỉ ghi được vào spec đang mở và
   `checks.json`. Lệnh shell không bị đoán trước; mọi thay đổi chúng gây ra (kể cả
   commit) được báo cho agent ngay ở bước sau. Thay đổi rồi hoàn tác trong cùng một

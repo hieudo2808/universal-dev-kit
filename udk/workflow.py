@@ -43,7 +43,14 @@ def _git(root: Path, *args: str, missing_head: bool = False) -> bytes:
     raise WorkflowError(f"Git {' '.join(args)} failed: {detail or result.returncode}")
 
 
+class NoRepository(WorkflowError):
+    """The folder is not inside a Git repository."""
+
+
 def root_from(path: Path) -> Path:
+    if bootstrap.find_repository(path) is None:
+        raise NoRepository(f"No Git repository at {Path(path).resolve()}. Run devkit commands from the project "
+                           "folder; start creates a local repository there if it has none.")
     return Path(os.fsdecode(_git(path, "rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve()
 
 
