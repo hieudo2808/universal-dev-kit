@@ -72,7 +72,8 @@ class HookTests(unittest.TestCase):
     def test_modern_antigravity_stop_nudges_each_turn_once(self):
         payload = {"cwd": str(self.root), "fullyIdle": True, "terminationReason": "NO_TOOL_CALL",
                    "continuationActive": False}
-        with patch.object(hooks, "status", return_value=self.state):
+        with patch.object(hooks, "status", return_value=self.state), \
+                patch.object(hooks, "_own_task", return_value={"task": "fixture"}):
             for _ in range(2):
                 self.assertEqual(hooks._stop("antigravity", self.root, payload)["decision"], "continue")
                 active = {**payload, "continuationActive": True}
@@ -83,7 +84,8 @@ class HookTests(unittest.TestCase):
     def test_antigravity_stop_without_continuation_flag_reminds_once(self):
         payload = {"cwd": str(self.root), "fullyIdle": True, "terminationReason": "model_stop",
                    "conversationId": "fixture"}
-        with patch.object(hooks, "status", return_value=self.state):
+        with patch.object(hooks, "status", return_value=self.state), \
+                patch.object(hooks, "_own_task", return_value={"task": "fixture"}):
             for decision in ("continue", "allow"):
                 self.assertEqual(hooks._stop("antigravity", self.root, payload)["decision"], decision)
 

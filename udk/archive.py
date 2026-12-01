@@ -103,11 +103,11 @@ def _skip_specs(change: Path) -> bool:
         re.search(r"^skip_specs:[ \t]*true\b", metadata.read_text(encoding="utf-8-sig"), re.MULTILINE))
 
 
-def archive(root: Path) -> dict:
-    current = workflow.status(root)
+def archive(root: Path, task: str | None = None) -> dict:
+    current = workflow.status(root, task=task)
     if current["phase"] != "done":
         raise workflow.WorkflowError("Archive runs after the task is DONE (status --require-done).")
-    state_path = workflow._state_path(root)
+    state_path = workflow._state_path(root, task)
     state = workflow._read_state(state_path)
     change = root / state["spec"]
     merged, moved = [], None
@@ -130,14 +130,15 @@ def archive(root: Path) -> dict:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(change), str(destination))
         moved = destination.relative_to(root).as_posix()
-    history = state_path.parent / "history.jsonl"
+    history = workflow._base(root) / "history.jsonl"
     with history.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps({"task": state["task"], "spec": state["spec"], "archived_to": moved,
                                  "merged": merged, "approval": state.get("approval", {}).get("source"),
                                  "verification": (state.get("verification") or {}).get("id")}) + "\n")
     with workflow._lock(state_path):
         state_path.unlink()
-    result = workflow.status(root)
+    workflow._release_holds(root, state["task"])
+    result = workflow._describe(root, None)
     result["message"] = ("Archived. " + (f"Merged {', '.join(merged)}. " if merged else "") +
                          (f"Change moved to {moved}. " if moved else "") +
                          "Commit the archive, then ask the user before merging or pushing the branch.")

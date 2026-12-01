@@ -84,9 +84,13 @@ approves it. Any other reply, including a question or "I'll approve later", leav
 request pending: answer it or revise, validate, and request again. Any change to the
 spec, plan, or checks after approval needs a new approval.
 
-A task belongs to the chat that drives it. If the hook says the task belongs to another
-chat, tell the user and ask whether to wait or move it here with `udk takeover ID`, which
-asks them to confirm in this chat. After every step the hook compares the worktree
+Several tasks can be open in one repository, one per chat. Your task is the one this chat
+started or drives; pass `--task ID` to devkit commands when the hook lists other tasks.
+Other chats' tasks never block you. If one of them is yours from an earlier chat, run
+`udk takeover ID`. When the edit tool holds back a file another task changed recently,
+either wait, leave that chat a message with `udk note --task THEIR-ID "..." --from YOUR-ID`,
+or ask the user; retrying the edit goes ahead and tells both chats. Notes for you arrive in
+the hook context once. After every step the hook compares the worktree
 (including commits) with the start of the turn and tells you about files changed
 without an approved task, however they were changed. Undo those changes, start a
 task, or explain that the user changed them; the stop is blocked once if they remain.

@@ -64,7 +64,7 @@ class ReviewRecordTests(unittest.TestCase):
         (self.root / "app.txt").write_text("changed", encoding="utf-8")
         workflow.verify(self.root)
         workflow.record_evidence(self.root, "R1", implementation=("app.txt",), checks=("check-1",))
-        evidence = workflow._state_path(self.root).parent / "evidence"
+        evidence = workflow._base(self.root) / "evidence"
         evidence.mkdir()
         return change, evidence
 

@@ -145,14 +145,34 @@ cơ chế: lệnh trả mã 3, người dùng trả lời, agent chạy lại đ
 Trong terminal tương tác, `approve ID` và các xác nhận vẫn hỏi trực tiếp và
 ghi nguồn `terminal`.
 
-## Task thuộc một cuộc chat
+## Nhiều task, mỗi chat một task
 
-Hook đọc ID phiên của host (`session_id` ở Claude và Codex, `conversationId` ở
-Antigravity). Lệnh `devkit.py` đầu tiên của một chat sau `start` gắn task với chat
-đó. Chat khác trong cùng worktree vẫn đọc file, chạy lệnh đọc và `status`, nhưng
-không sửa file trong repo, không chạy lệnh đổi task (`request-approval`, `verify`,
-`complete`…) và lời duyệt của nó không được tính. `takeover ID` xin xác nhận trong
-chat mới rồi gỡ gắn kết; lệnh `devkit.py` kế tiếp của chat đó nhận task.
+Một repo có thể mở nhiều task cùng lúc, mỗi task lưu ở
+`.git/universal-dev-kit/tasks/<task>.json` (file `state.json` cũ tự chuyển sang).
+Khi có hơn một task, lệnh cần `--task ID`; thiếu thì `status` liệt kê các task.
+
+- **Chủ task.** Hook đọc ID phiên của host (`session_id` ở Claude và Codex,
+  `conversationId` ở Antigravity). Chat chạy `start ID` là chủ task. Task chưa có chủ
+  được nhận bởi chat đầu tiên chạy lệnh đổi task (`request-approval`, `verify`,
+  `evidence`, `complete`…); lệnh đọc (`status`, `validate`, `note`) không nhận.
+  `takeover ID` chuyển task sang chat đang chạy lệnh và để lại ghi chú cho chat cũ.
+- **Không chặn nhau.** Chat khác vẫn sửa file, mở task riêng và duyệt task của nó.
+  Lời duyệt chỉ áp cho yêu cầu đang chờ của chính chat đó. `start` không đổi nhánh khi
+  còn task khác đang mở.
+- **File của task.** File đổi từ lúc task bắt đầu, trừ file workflow, file không đổi
+  so với lúc bắt đầu, và file task khác đang giữ. `verify`, độ mới của receipt,
+  `evidence` và kiểm tra commit trước `verify` chỉ xét các file này, nên chat khác sửa
+  file của nó không làm task này mất `VERIFIED`.
+- **Giữ file và hỏi nhau.** Sửa file trong task đã duyệt thì task giữ file đó tới khi
+  task kết thúc. Lần đầu chat khác sửa file mà task khác vừa chạm trong 30 phút, hook
+  giữ lại một lần và nói task nào, lúc nào. Agent chờ, nhắn chat kia bằng
+  `devkit.py note --task ID "..." --from TASK-CỦA-MÌNH`, hoặc hỏi người dùng. Sửa lại
+  trong 10 phút thì được, và cả hai task nhận ghi chú xung đột. Ghi chú hiện một lần
+  trong ngữ cảnh prompt hoặc bước kế tiếp của chat nhận.
+- **Workspace gộp nhiều repo.** Lời duyệt tới mọi repo chat đã chạm trong workspace.
+- **Task không đổi sản phẩm.** Khi task không có file nào của riêng nó (ví dụ test tạm
+  đã hoàn tác), `evidence` nhận file sẵn có, kể cả file bị Git bỏ qua và
+  `@evidence/`, kèm dấu vân tay.
 
 ## Kiểm tra sau mỗi bước
 

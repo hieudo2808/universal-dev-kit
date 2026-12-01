@@ -329,7 +329,7 @@ class VerifyCommitTests(Repository):
         (self.root / "app.txt").write_text("new\n", encoding="utf-8")
         refused = self.cli("verify")
         self.assertEqual(refused.returncode, 1)
-        self.assertIn("Commit the work before verify", refused.stderr)
+        self.assertIn("Commit the task's work before verify", refused.stderr)
         self.assertIn("app.txt", refused.stderr)
         self.assertEqual(self.cli("verify", "--allow-dirty").returncode, 0)
         commit(self.root, "work")
@@ -378,7 +378,7 @@ class AntigravityTests(Repository):
 
 
 class SessionTests(Repository):
-    """One task per worktree belongs to the chat that drives it."""
+    """Tasks belong to the chats that start or drive them; other chats are never blocked."""
 
     def shell(self, command, session):
         return {"cwd": str(self.root), "session_id": session, "tool_name": "Bash", "tool_input": {"command": command}}
@@ -390,22 +390,35 @@ class SessionTests(Repository):
     def owned_by_a(self):
         self.change()
         hooks.handle("claude", "pre-tool-use", self.root, self.shell("python devkit.py validate", "A"))
+        self.assertIsNone(workflow.status(self.root)["session"])  # Reading never claims.
+        hooks.handle("claude", "pre-tool-use", self.root, self.shell("python devkit.py request-approval task", "A"))
         self.assertEqual(workflow.status(self.root)["session"], "A")
 
-    def test_first_devkit_command_claims_the_task(self):
+    def test_first_task_changing_command_claims_the_task(self):
         self.owned_by_a()
         hooks.handle("claude", "pre-tool-use", self.root, self.shell("python devkit.py status", "B"))
+        hooks.handle("claude", "pre-tool-use", self.root, self.shell("python devkit.py verify --task task", "B"))
         self.assertEqual(workflow.status(self.root)["session"], "A")
 
-    def test_other_chat_cannot_edit_or_drive_the_task(self):
+    def test_the_chat_that_starts_a_task_owns_it(self):
+        hooks.handle("codex", "pre-tool-use", self.root, self.shell("python devkit.py start mine --fast-track", "C"))
+        workflow.start(self.root, "mine", "fast-track/mine", kind="feature", risk="low", fast_track=True)
+        state = workflow.status(self.root, task="mine")
+        self.assertEqual((state["session"], state["host"]), ("C", "codex"))
+
+    def test_other_chat_is_not_blocked(self):
         self.owned_by_a()
         spec = "openspec/changes/task/proposal.md"
         self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit(spec, "A")), {})
-        for payload in (self.edit(spec, "B"), self.shell("python devkit.py request-approval task", "B")):
-            reply = hooks.handle("claude", "pre-tool-use", self.root, payload)
-            self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
-            self.assertIn("another chat", reply["hookSpecificOutput"]["permissionDecisionReason"])
-        self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.shell("git status", "B")), {})
+        for payload in (self.shell("python devkit.py request-approval task", "B"), self.shell("git status", "B"),
+                        self.shell("python devkit.py start other --fast-track", "B")):
+            self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, payload), {})
+        workflow.start(self.root, "other", "fast-track/other", kind="feature", risk="low", fast_track=True)
+        self.assertEqual(workflow.status(self.root, task="other")["session"], "B")
+        self.assertEqual(workflow.status(self.root, task="task")["session"], "A")
+        spec_b = "fast-track/other/spec.md"
+        (self.root / "fast-track/other").mkdir(parents=True, exist_ok=True)
+        self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit(spec_b, "B")), {})
 
     def test_approval_only_from_the_owning_chat(self):
         self.owned_by_a()
@@ -415,22 +428,24 @@ class SessionTests(Repository):
         hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": "A", "prompt": "duyệt"})
         self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
 
-    def test_takeover_after_the_user_confirms(self):
+    def test_takeover_moves_the_task_and_tells_the_old_chat(self):
         self.owned_by_a()
-        workflow.request_approval(self.root, "task")
-        state = workflow.status(self.root)
-        token = __import__("hashlib").sha256(f"takeover:task:{state['session']}".encode()).hexdigest()
-        workflow.request_confirmation(self.root, token, "takeover", any_session=True)
-        hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": "B", "prompt": "đồng ý"})
-        self.assertTrue(workflow.confirmed(self.root, token))
+        hooks.handle("claude", "pre-tool-use", self.root, self.shell("python devkit.py takeover task", "B"))
         workflow.release(self.root, "task")
-        hooks.handle("claude", "pre-tool-use", self.root, self.shell("python devkit.py validate", "B"))
         self.assertEqual(workflow.status(self.root)["session"], "B")
+        reply = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": "A", "prompt": "hi"})
+        self.assertIn("UDK notes", reply["hookSpecificOutput"]["additionalContext"])
+        again = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": "A", "prompt": "hi"})
+        self.assertNotIn("UDK notes", again["hookSpecificOutput"]["additionalContext"])  # Shown once.
 
-    def test_guidance_names_the_other_chat(self):
+    def test_guidance_lists_other_tasks_without_blocking(self):
         self.owned_by_a()
         reply = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": "B", "prompt": "hi"})
-        self.assertIn("another chat", reply["hookSpecificOutput"]["additionalContext"])
+        context = reply["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Other chats' tasks here: task (CLARIFY", context)
+        self.assertIn("do not block you", context)
+        mine = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": "A", "prompt": "hi"})
+        self.assertIn("Your task: CLARIFY task", mine["hookSpecificOutput"]["additionalContext"])
 
 
 class TurnChangeTests(Repository):
@@ -515,8 +530,11 @@ class ScopeTests(Repository):
     def test_another_chats_task_is_not_reported(self):
         folder = self.change()
         workflow.claim(self.root, "A")
+        workflow.approve(self.root, "task", source="terminal")
         hooks.handle("claude", "prompt", self.root, self.payload("B", prompt="hi"))
-        (folder / "design.md").write_text("## Context\nChanged by chat A.\n", encoding="utf-8")
+        hooks.handle("claude", "pre-tool-use", self.root, {
+            **self.payload("A"), "tool_name": "Edit", "tool_input": {"file_path": str(self.root / "app.txt")}})
+        (folder / "tasks.md").write_text("- [x] 1.1 Update the app\n", encoding="utf-8")
         (self.root / "app.txt").write_text("chat A's approved edit\n", encoding="utf-8")
         self.assertEqual(hooks.handle("claude", "step", self.root, self.payload("B")), {})
         self.assertEqual(hooks.handle("claude", "stop", self.root, self.payload("B")), {})
@@ -559,6 +577,112 @@ class ScopeTests(Repository):
         workflow.request_approval(self.root, "task")
         hooks.handle("claude", "prompt", self.root, self.payload("A", prompt=f"{note}\nduyệt"))
         self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+
+
+class ParallelTaskTests(Repository):
+    """Several tasks in one repository: each chat verifies its own files, and shared files get a word first."""
+
+    def payload(self, session, **extra):
+        return {"cwd": str(self.root), "session_id": session, **extra}
+
+    def edit(self, name, session):
+        return self.payload(session, tool_name="Edit", tool_input={"file_path": str(self.root / name)})
+
+    def approved(self, task, session):
+        self.fast_track(task)
+        if session:
+            workflow.claim(self.root, session, task, "claude")
+        workflow.approve(self.root, task, source="terminal")
+
+    def test_two_tasks_hold_their_own_files(self):
+        self.approved("a", "A")
+        self.approved("b", "B")
+        self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit("one.txt", "A")), {})
+        self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit("two.txt", "B")), {})
+        (self.root / "one.txt").write_text("a\n", encoding="utf-8")
+        (self.root / "two.txt").write_text("b\n", encoding="utf-8")
+        self.assertEqual(set(workflow.task_files(self.root, workflow.status(self.root, task="a"))), {"one.txt"})
+        self.assertEqual(set(workflow.task_files(self.root, workflow.status(self.root, task="b"))), {"two.txt"})
+        self.assertEqual(hooks.handle("claude", "step", self.root, self.payload("A")), {})
+
+    def test_shared_file_is_held_back_once_then_both_chats_hear(self):
+        self.approved("a", "A")
+        self.approved("b", "B")
+        hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "A"))
+        reply = hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "B"))
+        reason = reply["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("task a", reason)
+        self.assertIn("note --task a", reason)
+        self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "B")), {})
+        for session in ("A", "B"):
+            context = hooks.handle("claude", "prompt", self.root, self.payload(session, prompt="hi"))
+            self.assertIn("Conflict", context["hookSpecificOutput"]["additionalContext"])
+
+    def test_note_reaches_the_owning_chat(self):
+        self.approved("a", "A")
+        workflow.add_note(self.root, "Please wait for my change to app.txt.", to_task="a", sender="b")
+        context = hooks.handle("claude", "prompt", self.root, self.payload("A", prompt="hi"))
+        self.assertIn("Please wait", context["hookSpecificOutput"]["additionalContext"])
+        other = hooks.handle("claude", "prompt", self.root, self.payload("B", prompt="hi"))
+        self.assertNotIn("Please wait", other["hookSpecificOutput"]["additionalContext"])
+        with self.assertRaises(workflow.WorkflowError):
+            workflow.add_note(self.root, "x", to_task="missing", sender="b")
+
+    def test_verification_covers_only_the_task_files(self):
+        self.approved("a", "A")
+        self.approved("b", "B")
+        hooks.handle("claude", "pre-tool-use", self.root, self.edit("one.txt", "A"))
+        (self.root / "one.txt").write_text("a\n", encoding="utf-8")
+        workflow.verify(self.root, task="a")
+        self.assertEqual(workflow.status(self.root, task="a")["phase"], "verified")
+        hooks.handle("claude", "pre-tool-use", self.root, self.edit("two.txt", "B"))
+        (self.root / "two.txt").write_text("b\n", encoding="utf-8")
+        state = workflow.status(self.root, task="a")
+        self.assertEqual(state["phase"], "verified")
+        self.assertFalse(state.get("verification_error"))
+
+    def test_task_without_product_change_links_an_existing_report(self):
+        (self.root / ".gitignore").write_text("Reports/\n", encoding="utf-8")
+        commit(self.root)
+        self.approved("a", "A")
+        report = self.root / "Reports" / "result.md"
+        report.parent.mkdir()
+        report.write_text("Ran the temporary test, then reverted it.\n", encoding="utf-8")
+        workflow.verify(self.root, task="a")
+        workflow.record_evidence(self.root, "R1", implementation=("Reports/result.md",), checks=("test",), task="a")
+        self.assertEqual(workflow.complete(self.root, task="a")["phase"], "done")
+
+    def test_task_changing_command_claims_only_its_task(self):
+        self.approved("a", None)
+        self.approved("b", None)
+        for task in ("a", "b"):
+            workflow.release(self.root, task)
+        command = 'python devkit.py verify --task b'
+        hooks.handle("claude", "pre-tool-use", self.root, self.payload(
+            "B", tool_name="Bash", tool_input={"command": command}))
+        self.assertIsNone(workflow.status(self.root, task="a")["session"])
+        self.assertEqual(workflow.status(self.root, task="b")["session"], "B")
+
+    def test_approval_reaches_a_child_repository_of_a_grouped_workspace(self):
+        self.change()
+        parent = str(self.root.parent)
+        hooks.handle("codex", "pre-tool-use", None, {
+            "cwd": parent, "session_id": "G", "tool_name": "Bash",
+            "tool_input": {"cmd": "python devkit.py request-approval task", "workdir": str(self.root)}})
+        workflow.request_approval(self.root, "task")
+        hooks.handle("codex", "prompt", None, {"cwd": parent, "session_id": "G", "prompt": "duyệt"})
+        self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+
+    def test_legacy_state_moves_to_the_task_folder(self):
+        self.change()
+        base = workflow._base(self.root)
+        current = next((base / "tasks").glob("*.json"))
+        (base / "state.json").write_bytes(current.read_bytes())
+        current.unlink()
+        self.assertEqual(workflow.status(self.root)["task"], "task")
+        self.assertFalse((base / "state.json").exists())
+        self.assertTrue((base / "tasks" / "task.json").exists())
 
 
 class HealthCheckTests(Repository):

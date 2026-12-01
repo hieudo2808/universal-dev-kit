@@ -39,16 +39,16 @@ def _interactive() -> bool:
     return sys.stdin.isatty() and sys.stderr.isatty()
 
 
-def _confirm(project: Path, action: str, task: str, token: str, *, any_session: bool = False) -> str:
+def _confirm(project: Path, action: str, task: str, token: str) -> str:
     """Return the confirmation source, or ask for it in chat and stop."""
     if _interactive():
         print(f"Type {task} to confirm {action}: ", end="", file=sys.stderr, flush=True)
         if sys.stdin.readline().strip() != task:
             raise workflow.WorkflowError("Confirmation did not match the task.")
         return "terminal"
-    if workflow.confirmed(project, token):
+    if workflow.confirmed(project, token, task):
         return "chat"
-    workflow.request_confirmation(project, token, action, any_session=any_session)
+    workflow.request_confirmation(project, token, action, task=task)
     raise Pending(f"Show the user exactly what {action} covers and ask them to confirm it in chat "
                   f"(code {consent.code(token)}). Their next message must agree. Then rerun this command.")
 
@@ -85,6 +85,11 @@ def _parser() -> argparse.ArgumentParser:
     user.add_argument("--hosts", default="claude,codex,antigravity",
                       help="Comma-separated: claude, codex, antigravity (default: all three).")
     user.add_argument("--remove", action="store_true", help="Remove the user-level entries instead.")
+    note = commands.add_parser("note", help="Leave a message for the chat that owns a task in this repository.")
+    note.add_argument("text")
+    note.add_argument("--task", required=True, help="The task whose chat should read the note.")
+    note.add_argument("--from", dest="sender", help="Your own task ID, so the other chat can answer.")
+    note.add_argument("--project", type=Path)
     settings = commands.add_parser("config", help="Show or change the user-level settings.")
     settings.add_argument("--owner", action="append", default=[], help="GitHub owner whose repositories you own.")
     settings.add_argument("--disable-repo", action="append", default=[], type=Path)
@@ -101,6 +106,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--json", action="store_true")
         if name in {"start", "approve", "request-approval", "self-approve", "cancel", "takeover"}:
             command.add_argument("task")
+        else:
+            command.add_argument("--task", help="Task ID; required when more than one task is open here.")
         if name == "start":
             command.add_argument("--spec", help="Project-relative path to a spec file or OpenSpec change directory.")
             command.add_argument("--kind", choices=policy.KINDS, help="Task kind (default: feature).")
@@ -196,16 +203,22 @@ def _approval_summary(project: Path, data: dict) -> dict:
 
 
 def _start(args: argparse.Namespace, project: Path) -> dict:
-    current = workflow.status(project)
+    current = workflow.status(project, task=args.task)
+    others = [item for item in workflow.open_tasks(project) if item["task"] != args.task and item["phase"] != "done"]
     notes = []
     if current["phase"] in ("idle", "done"):
         try:
             if bootstrap.keep_local(project):
                 notes.append("This repository is not yours: UDK files are kept local via .git/info/exclude.")
-            branch = bootstrap.prepare_branch(project, args.task, carry=args.carry_changes,
-                                              enabled=not args.no_branch)
-            if branch:
-                notes.append(f"Working on branch {branch}.")
+            if others:
+                listing = ", ".join(f"{item['task']} ({item['phase'].upper()})" for item in others)
+                notes.append(f"Other tasks are open here ({listing}); staying on the current branch so their work "
+                             "is not disturbed. They do not block this task.")
+            else:
+                branch = bootstrap.prepare_branch(project, args.task, carry=args.carry_changes,
+                                                  enabled=not args.no_branch)
+                if branch:
+                    notes.append(f"Working on branch {branch}.")
             proposal = bootstrap.detect_checks(project)
             if bootstrap.write_checks(project, proposal):
                 notes.append("Proposed verification commands were written to .universal-dev-kit/checks.json. "
@@ -228,26 +241,28 @@ def _start(args: argparse.Namespace, project: Path) -> dict:
             spec.scaffold_fast_track(project, result["task"], result["spec"])
         else:
             spec.scaffold(KIT, project, result["task"], result["spec"])
-        result = workflow.status(project)
+        result = workflow.status(project, task=args.task)
     return {**result, "notes": notes}
 
 
-def _require_committed(project: Path) -> None:
-    """The handoff is the committed task branch, so verification checks committed work."""
-    state = workflow.status(project)
+def _require_committed(project: Path, task: str | None) -> None:
+    """The handoff is committed work, so verification checks that the task's own files are committed."""
+    state = workflow.status(project, task=task)
     if state.get("kind") in ("research", "review"):
         return  # Read-only tasks keep the product unchanged; their reports live in Git metadata.
+    own = workflow.own_files(project, task)
     output = subprocess.run(["git", "-C", str(project), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
                             capture_output=True, check=True).stdout
     names = [os.fsdecode(entry[3:]) for entry in output.split(b"\0") if len(entry) > 3]
+    names = [name for name in names if name in own]
     if names:
         shown = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
-        raise workflow.WorkflowError(f"Commit the work before verify (git add -A, then git commit): {shown}. "
-                                     "Use --allow-dirty only if the user asked to verify uncommitted changes.")
+        raise workflow.WorkflowError(f"Commit the task's work before verify (git add those files, then git commit): "
+                                     f"{shown}. Use --allow-dirty only if the user asked to verify uncommitted changes.")
 
 
 def _tamper_acknowledged(project: Path, task: str) -> None:
-    events = workflow.tamper_events(project)
+    events = workflow.tamper_events(project, task)
     if not events:
         return
     token = hashlib.sha256(json.dumps(events, sort_keys=True).encode("utf-8")).hexdigest()
@@ -269,8 +284,20 @@ def _start_project(args: argparse.Namespace) -> tuple[Path, list[str]]:
                   "It has no remote: nothing leaves this machine."]
 
 
+def _several(error: workflow.SeveralTasks, as_json: bool) -> None:
+    if as_json:
+        _json({"phase": "several", "task": None, "message": str(error), "tasks": error.tasks})
+        return
+    print("SEVERAL TASKS OPEN")
+    for item in error.tasks:
+        owner = f", {item['host']} chat" if item.get("host") else ""
+        print(f"- {item['task']}: {item['phase'].upper()}{owner}")
+    print("Pass --task ID to choose one.")
+
+
 def _workflow_command(args: argparse.Namespace) -> int:
     created: list[str] = []
+    task = getattr(args, "task", None)
     if args.command == "start":
         project, created = _start_project(args)
     elif args.command == "status":
@@ -281,6 +308,13 @@ def _workflow_command(args: argparse.Namespace) -> int:
                     if bootstrap.app_scratch(Path(args.project or Path.cwd())) else str(error))
             _state({"phase": "idle", "task": None, "spec": None, "repository": None, "message": note}, args.json)
             return int(args.require_done)
+        try:
+            result = workflow.status(project, task=task)
+        except workflow.SeveralTasks as error:
+            _several(error, args.json)
+            return int(args.require_done)
+        _state(result, args.json)
+        return int(args.require_done and result["phase"] != "done")
     else:
         project = _project(args.project)
     if args.command == "start":
@@ -306,16 +340,11 @@ def _workflow_command(args: argparse.Namespace) -> int:
     elif args.command == "self-approve":
         result = workflow.approve(project, args.task, source="self", detail=args.reason)
     elif args.command == "takeover":
-        state = workflow.status(project)
-        if state["task"] != args.task:
-            raise workflow.WorkflowError(f"Active task is {state['task']}, not {args.task}.")
-        token = hashlib.sha256(f"takeover:{args.task}:{state.get('session')}".encode("utf-8")).hexdigest()
-        _confirm(project, f"moving task {args.task} from another chat to this one", args.task, token,
-                 any_session=True)
         result = workflow.release(project, args.task)
-        result["message"] = "The task is released. The next devkit command from this chat takes it over."
+        result["message"] = ("The task now belongs to this chat. The previous chat gets a note." if result.get("session")
+                             else "The task is released; the next task-changing command from a chat takes it.")
     elif args.command == "cancel":
-        state = workflow.status(project)
+        state = workflow.status(project, task=args.task)
         if state["phase"] in ("approved", "verified"):
             # Dropping approved work is the user's call. A draft in clarify can be dropped by the agent.
             _confirm(project, f"cancellation of task {args.task} (project files will be kept)", args.task,
@@ -323,39 +352,39 @@ def _workflow_command(args: argparse.Namespace) -> int:
         result = workflow.cancel(project, args.task)
     elif args.command == "verify":
         if not args.allow_dirty:
-            _require_committed(project)
-        result = workflow.verify(project, log_output=sys.stderr if args.json else None)
+            _require_committed(project, task)
+        result = workflow.verify(project, log_output=sys.stderr if args.json else None, task=task)
     elif args.command == "baseline":
-        result = workflow.capture_baseline(project, log_output=sys.stderr if args.json else None)
+        result = workflow.capture_baseline(project, log_output=sys.stderr if args.json else None, task=task)
     elif args.command == "validate":
-        result = workflow.validate(project)
+        result = workflow.validate(project, task)
     elif args.command == "evidence":
         fields = dict(implementation=args.implementation, checks=args.check, review=args.review,
                       reviewer=args.reviewer, manual=args.manual, review_source=args.review_source)
         if args.review_source == "human":
-            token, task, _ = workflow.pending_evidence(project, args.requirement, with_context=True, **fields)
-            _confirm(project, f"that a human reviewed {args.review} for {args.requirement}", task, token)
+            token, owner, _ = workflow.pending_evidence(project, args.requirement, with_context=True, task=task,
+                                                        **fields)
+            _confirm(project, f"that a human reviewed {args.review} for {args.requirement}", owner, token)
             fields["expected"] = token
             fields["human_confirmed"] = True
-        result = workflow.record_evidence(project, args.requirement, **fields)
+        result = workflow.record_evidence(project, args.requirement, task=task, **fields)
     elif args.command == "complete":
-        state = workflow.status(project)
+        state = workflow.status(project, task=task)
         if state.get("task"):
             _tamper_acknowledged(project, state["task"])
         attestations = tuple(args.accept)
         if args.accept:
-            token, task, _ = workflow.pending_completion(project, attestations, with_context=True)
-            _confirm(project, f"the manual checks {', '.join(args.accept)}", task, token)
-            result = workflow.complete(project, attestations, expected=token)
+            token, owner, _ = workflow.pending_completion(project, attestations, with_context=True, task=task)
+            _confirm(project, f"the manual checks {', '.join(args.accept)}", owner, token)
+            result = workflow.complete(project, attestations, expected=token, task=task)
         else:
-            result = workflow.complete(project)
+            result = workflow.complete(project, task=task)
     elif args.command == "archive":
-        result = archive.archive(project)
+        result = archive.archive(project, task)
     else:
-        result = workflow.status(project)
+        result = workflow.status(project, task=task)
     _state(result, args.json)
-    return int((args.command == "status" and args.require_done and result["phase"] != "done") or
-               (args.command == "validate" and bool(result.get("issues"))))
+    return int(args.command == "validate" and bool(result.get("issues")))
 
 
 def _capability_command(args: argparse.Namespace) -> dict:
@@ -399,6 +428,10 @@ def main() -> int:
         command = args.command
         if command in WORKFLOW_COMMANDS:
             return _workflow_command(args)
+        elif command == "note":
+            entry = workflow.add_note(_project(args.project), args.text, to_task=args.task, sender=args.sender)
+            _json({"note": entry["id"], "to_task": args.task,
+                   "message": "Delivered to the chat that owns this task, in its next UDK context."})
         elif command == "install-user":
             hosts = tuple(dict.fromkeys(name.strip().lower() for name in args.hosts.split(",")))
             _json(userlevel.install(KIT, hosts, remove=args.remove))

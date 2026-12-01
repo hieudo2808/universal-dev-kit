@@ -186,14 +186,16 @@ class WorkflowTests(unittest.TestCase):
         spec = self.open_task()
         self.app.write_text("unapproved edit", encoding="utf-8")
         workflow.start(self.root, "task", spec.relative_to(self.root).as_posix())
-        with self.assertRaisesRegex(workflow.WorkflowError, "still active"):
-            workflow.start(self.root, "other", "other.md")
+        workflow.start(self.root, "other", "other.md")  # Another task opens beside it.
         with self.assertRaisesRegex(workflow.WorkflowError, "outside the specification"):
             workflow.approve(self.root, "task", source="terminal")
+        with self.assertRaises(workflow.SeveralTasks):
+            workflow.status(self.root)
+        self.assertEqual(workflow.status(self.root, task="other")["phase"], "clarify")
 
     def test_cancellation_keeps_the_project_files(self):
         spec = self.open_task()
-        with self.assertRaisesRegex(workflow.WorkflowError, "Active task"):
+        with self.assertRaisesRegex(workflow.WorkflowError, "No active task"):
             workflow.cancel(self.root, "other")
         self.assertEqual(workflow.cancel(self.root, "task")["phase"], "idle")
         self.assertTrue(spec.exists())
@@ -402,7 +404,7 @@ class WorkflowTests(unittest.TestCase):
         self.app.write_text("changed", encoding="utf-8")
         verified = workflow.verify(self.root)
         workflow.record_evidence(self.root, "R1", implementation=("app.txt",), checks=("check-1",))
-        evidence_dir = workflow._state_path(self.root).parent / "evidence"
+        evidence_dir = workflow._base(self.root) / "evidence"
         evidence_dir.mkdir()
         report = evidence_dir / "review.json"
         report.write_text(json.dumps({
@@ -508,6 +510,7 @@ class WorkflowTests(unittest.TestCase):
         spec = self.open_change()
         workflow.approve(self.root, "task", source="terminal")
         self.finish_plan(spec)
+        (self.root / "feature.txt").write_text("the task's own change", encoding="utf-8")
         workflow.verify(self.root)
         for name in ("app.txt", "preexisting.txt"):
             with self.assertRaisesRegex(workflow.WorkflowError, "changed implementation path"):

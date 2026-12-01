@@ -19,7 +19,9 @@ from . import bootstrap, consent, policy
 
 
 CHECKS = policy.CHECKS
-STATE = "universal-dev-kit/state.json"
+STATE = "universal-dev-kit/state.json"  # Legacy single-task location; migrated into tasks/.
+WORKFLOW_PREFIXES = ("openspec/", "fast-track/", ".universal-dev-kit/")
+STARTER_SECONDS = 600
 CURRENT_CONFIG = object()
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
 TASK_CHECKBOX = re.compile(rb"^([ \t]*(?:[-+*]|[0-9]+[.)])[ \t]+)\[[ xX]\]", re.MULTILINE)
@@ -54,12 +56,196 @@ def root_from(path: Path) -> Path:
     return Path(os.fsdecode(_git(path, "rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve()
 
 
-def _state_path(root: Path) -> Path:
-    # The state is per worktree, so it lives in the worktree's own Git directory.
+class SeveralTasks(WorkflowError):
+    """More than one task is open and the command did not say which one."""
+
+    def __init__(self, tasks: list[dict]):
+        self.tasks = tasks
+        listing = ", ".join(f"{item['task']} ({item['phase'].upper()}{', ' + item['host'] if item.get('host') else ''})"
+                            for item in tasks)
+        super().__init__(f"Several tasks are open here: {listing}. Pass --task ID.")
+
+
+def _base(root: Path) -> Path:
+    """Per-worktree UDK folder inside the worktree's own Git directory."""
     try:
-        return bootstrap.git_dir(root.resolve()) / STATE
+        return bootstrap.git_dir(root.resolve()) / "universal-dev-kit"
     except bootstrap.BootstrapError as error:
         raise WorkflowError(str(error)) from error
+
+
+def _tasks_dir(root: Path) -> Path:
+    base = _base(root)
+    tasks = base / "tasks"
+    legacy = base / "state.json"
+    if legacy.is_file():  # One-task state from earlier versions becomes tasks/<task>.json.
+        try:
+            task = json.loads(legacy.read_bytes()).get("task")
+        except (OSError, ValueError, AttributeError):
+            task = None
+        if isinstance(task, str) and TASK_ID.fullmatch(task):
+            tasks.mkdir(parents=True, exist_ok=True)
+            target = tasks / f"{task}.json"
+            if target.exists():
+                legacy.unlink(missing_ok=True)
+            else:
+                legacy.replace(target)
+    return tasks
+
+
+def _task_entries(root: Path) -> list[tuple[str, Path, dict]]:
+    tasks = _tasks_dir(root)
+    entries = []
+    for path in sorted(tasks.glob("*.json")) if tasks.is_dir() else []:
+        try:
+            state = _read_state(path)
+        except WorkflowError:
+            continue
+        if state is not None and path.stem == state["task"]:
+            entries.append((state["task"], path, state))
+    return sorted(entries, key=lambda item: item[2].get("started_at", 0))
+
+
+def open_tasks(root: Path) -> list[dict]:
+    """Every task in this worktree with its phase (without checking verification freshness) and owner."""
+    result = []
+    for task, path, state in _task_entries(root):
+        light = _light(root, state)
+        result.append({"task": task, "phase": light["phase"], "session": state.get("session"),
+                       "host": state.get("host"), "spec": state["spec"], "started_at": state.get("started_at", 0)})
+    return result
+
+
+def _state_path(root: Path, task: str | None = None) -> Path:
+    """The state file of ``task``, or of the only open task when none is named."""
+    tasks = _tasks_dir(root)
+    if task:
+        if not TASK_ID.fullmatch(task):
+            raise WorkflowError("Task ID must start with a letter or digit and use only letters, digits, hyphens, or underscores.")
+        return tasks / f"{task}.json"
+    entries = _task_entries(root)
+    active = [entry for entry in entries if not isinstance(entry[2].get("complete"), dict)]
+    candidates = active or entries
+    if len(candidates) == 1:
+        return candidates[0][1]
+    if not candidates:
+        return tasks / "_none.json"
+    raise SeveralTasks([item for item in open_tasks(root) if item["task"] in {entry[0] for entry in candidates}])
+
+
+def _holds_path(root: Path, task: str) -> Path:
+    return _base(root) / "holds" / f"{task}.json"
+
+
+def holds(root: Path, task: str) -> dict[str, float]:
+    """Files a task's chat touched, with the time of the last touch."""
+    try:
+        value = json.loads(_holds_path(root, task).read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, WorkflowError):
+        return {}
+
+
+def hold(root: Path, task: str, names) -> None:
+    """Record that ``task`` is changing these repository-relative files."""
+    names = [name for name in names if name and not name.startswith(WORKFLOW_PREFIXES)]
+    if not names:
+        return
+    try:
+        path = _holds_path(root, task)
+        current = holds(root, task)
+        now = time.time()
+        current.update({name: now for name in names})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(current), encoding="utf-8")
+    except (OSError, WorkflowError):
+        pass
+
+
+def _release_holds(root: Path, task: str) -> None:
+    try:
+        _holds_path(root, task).unlink(missing_ok=True)
+    except (OSError, WorkflowError):
+        pass
+
+
+def held_by_others(root: Path, task: str | None) -> dict[str, tuple[str, float]]:
+    """Files held by other unfinished tasks: name -> (task, last touch)."""
+    result: dict[str, tuple[str, float]] = {}
+    for other, _, state in _task_entries(root):
+        if other == task or isinstance(state.get("complete"), dict):
+            continue
+        for name, at in holds(root, other).items():
+            if name not in result or at > result[name][1]:
+                result[name] = (other, at)
+    return result
+
+
+def _starter_path(root: Path, task: str) -> Path:
+    return _base(root) / "starters" / f"{task}.json"
+
+
+def record_starter(root: Path, task: str, session: str, host: str | None) -> None:
+    """Called by the hook just before a chat runs `start <task>`: that chat will own the task."""
+    if not TASK_ID.fullmatch(task):
+        return
+    try:
+        path = _starter_path(root, task)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"session": session, "host": host, "at": time.time()}), encoding="utf-8")
+    except (OSError, WorkflowError):
+        pass
+
+
+def _take_starter(root: Path, task: str) -> dict:
+    try:
+        path = _starter_path(root, task)
+        value = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink(missing_ok=True)
+    except (OSError, ValueError, WorkflowError):
+        return {}
+    if not isinstance(value, dict) or time.time() - value.get("at", 0) > STARTER_SECONDS:
+        return {}
+    return {key: value[key] for key in ("session", "host") if isinstance(value.get(key), str)}
+
+
+def _notes_path(root: Path) -> Path:
+    return _base(root) / "notes.jsonl"
+
+
+def add_note(root: Path, text: str, *, to_task: str | None = None, to_session: str | None = None,
+             sender: str | None = None) -> dict:
+    """Leave a message for the chat that owns ``to_task`` (or for one chat by session)."""
+    if not text.strip():
+        raise WorkflowError("A note needs some text.")
+    if to_task is not None and not _state_path(root, to_task).is_file():
+        raise WorkflowError(f"No open task {to_task} here.")
+    entry = {"id": uuid4().hex, "at": time.time(), "to_task": to_task, "to_session": to_session,
+             "from": sender, "text": text.strip()[:2000]}
+    path = _notes_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return entry
+
+
+def unread_notes(root: Path, session: str | None, tasks: set[str], seen: set[str]) -> list[dict]:
+    """Notes for this chat (by its tasks or its session) that it has not been shown."""
+    try:
+        lines = _notes_path(root).read_text(encoding="utf-8").splitlines()
+    except (OSError, WorkflowError):
+        return []
+    result = []
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("id") in seen:
+            continue
+        if entry.get("to_task") in tasks or (session and entry.get("to_session") == session):
+            result.append(entry)
+    return result
 
 
 def _read_state(path: Path) -> dict | None:
@@ -288,7 +474,7 @@ def _describe(root: Path, state: dict | None) -> dict:
                 "legacy_spec": spec.is_file(),
                 "fast_track": bool(state.get("fast_track")), "baseline_check": state.get("baseline_check"),
                 "approval_source": None, "pending_request": _public_pending(state),
-                "session": state.get("session")}
+                "session": state.get("session"), "host": state.get("host")}
     if result is not None:
         response["verification"] = {"commit": result["commit"], "snapshot": result["snapshot"], "current": False,
                                     "id": result.get("id"), "spec": result.get("spec"),
@@ -307,11 +493,9 @@ def _describe(root: Path, state: dict | None) -> dict:
 
     response.update(phase="approved", message=state.get("verification_error", "Approved. Run verification."))
     if result is None:
-        response["needs_verification"] = bool(state.get("verification_error")) or (
-            _baseline(root, state)["snapshot"] != state["baseline"]
-        )
+        response["needs_verification"] = bool(state.get("verification_error")) or bool(task_files(root, state))
         return response
-    current = _snapshot(root)
+    current = _task_snapshot(root, state)
     if result["snapshot"] != current["snapshot"] or result["spec"] != _spec_digest(spec, ignore_progress=False):
         response["message"] = "The verification result is stale. Run verification again."
         response["needs_verification"] = True
@@ -334,12 +518,12 @@ def _describe(root: Path, state: dict | None) -> dict:
     return response
 
 
-def tamper_events(root: Path) -> list[dict]:
-    """Blocked attempts to touch UDK internals since the active task started."""
-    state = _read_state(_state_path(root))
+def tamper_events(root: Path, task: str | None = None) -> list[dict]:
+    """Blocked attempts to touch UDK internals since the task started."""
+    state = _read_state(_state_path(root, task))
     if not state:
         return []
-    audit = _state_path(root).parent / "audit.jsonl"
+    audit = _base(root) / "audit.jsonl"
     events = []
     try:
         lines = audit.read_text(encoding="utf-8").splitlines()
@@ -356,16 +540,7 @@ def tamper_events(root: Path) -> list[dict]:
     return events
 
 
-def status(root: Path, *, light: bool = False) -> dict:
-    """Describe the task using the current spec and worktree, without writing state.
-
-    ``light`` answers the phase without running Git to check verification freshness: an approved
-    task with a completion record is reported as done, otherwise as approved. Hooks that run before
-    every tool call use it; anything that decides on verification uses the full form.
-    """
-    state = _read_state(_state_path(root))
-    if not light or state is None:
-        return _describe(root, state)
+def _light(root: Path, state: dict) -> dict:
     spec = _spec_path(root, state["spec"])
     actual = _digest(spec, state, _config(root))
     settings = policy.dimensions(state)
@@ -373,19 +548,76 @@ def status(root: Path, *, light: bool = False) -> dict:
     if actual is not None and actual == state.get("approved") and consent.valid(state.get("approval"), digest=actual):
         phase = "done" if isinstance(state.get("complete"), dict) else "approved"
     return {**settings, "phase": phase, "task": state["task"], "spec": state["spec"],
-            "session": state.get("session"), "pending_request": _public_pending(state)}
+            "session": state.get("session"), "host": state.get("host"), "pending_request": _public_pending(state)}
 
 
-def validate(root: Path) -> dict:
+def status(root: Path, *, light: bool = False, task: str | None = None) -> dict:
+    """Describe the task using the current spec and worktree, without writing state.
+
+    ``light`` answers the phase without running Git to check verification freshness: an approved
+    task with a completion record is reported as done, otherwise as approved. Hooks that run before
+    every tool call use it; anything that decides on verification uses the full form.
+    """
+    state = _read_state(_state_path(root, task))
+    if not light or state is None:
+        return _describe(root, state)
+    return _light(root, state)
+
+
+def validate(root: Path, task: str | None = None) -> dict:
     """Report draft validation issues and the links between its tasks and requirements."""
-    state = _require_state(_state_path(root))
+    state = _require_state(_state_path(root, task))
     assessed = _inspect(root, state, _config(root))
     return {**_describe(root, state), "valid": not assessed["issues"], "issues": assessed["issues"],
             "requirements": assessed["requirements"], "tasks": assessed["tasks"]}
 
 
-def _baseline(root: Path, state: dict) -> dict:
-    return _snapshot(root, exclude=state["spec"])
+def _workflow_path(name: str, state: dict) -> bool:
+    spec = state["spec"].rstrip("/")
+    return name.startswith(WORKFLOW_PREFIXES) or name == spec or name.startswith(spec + "/")
+
+
+def task_files(root: Path, state: dict) -> dict[str, str]:
+    """The task's own changes: files changed since it started (committed or not, untracked included),
+    except workflow files, files unchanged since the start, and files another open task holds."""
+    baseline = state.get("baseline_commit")
+    flags = ["--name-only", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "-z"]
+    if baseline:
+        raw = _git(root, "diff", *flags, baseline, "--", ".")
+    else:
+        raw = _git(root, "diff", *flags, "--cached", "--", ".") + _git(root, "diff", *flags, "--", ".")
+    raw += _git(root, "ls-files", "--others", "--exclude-standard", "-z", "--")
+    starting = state.get("baseline_files", {})
+    # Files dirty at the start count once they change, even back to the committed content.
+    names = {os.fsdecode(name) for name in raw.split(b"\0") if name} | set(starting)
+    others = held_by_others(root, state["task"])
+    result = {}
+    for name in sorted(names):
+        if _workflow_path(name, state) or name in others:
+            continue
+        fingerprint = _worktree_file(root.resolve() / name)
+        if starting.get(name) == fingerprint:
+            continue
+        result[name] = fingerprint
+    return result
+
+
+def own_files(root: Path, task: str | None = None) -> dict[str, str]:
+    """The task's own changed files (see ``task_files``)."""
+    return task_files(root, _require_state(_state_path(root, task)))
+
+
+def _task_snapshot(root: Path, state: dict, config=CURRENT_CONFIG) -> dict:
+    """Fingerprint of the task's own files and the check policy. Other tasks' files do not count."""
+    files = task_files(root, state)
+    digest = hashlib.sha256()
+    for name, fingerprint in files.items():
+        _add(digest, name.encode("utf-8"))
+        _add(digest, fingerprint.encode("ascii"))
+    content = _config(root) if config is CURRENT_CONFIG else config
+    _add(digest, b"no checks" if content is None else b"checks\0" + content)
+    head = _git(root, "rev-parse", "--verify", "--quiet", "HEAD", missing_head=True).strip()
+    return {"commit": head.decode("ascii") if head else None, "snapshot": digest.hexdigest(), "files": files}
 
 
 def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=None,
@@ -393,7 +625,7 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
     """Record the worktree before implementation. The spec can be written afterward."""
     if not TASK_ID.fullmatch(task):
         raise WorkflowError("Task ID must start with a letter or digit and use only letters, digits, hyphens, or underscores.")
-    path = _state_path(root)
+    path = _state_path(root, task)
     relative = _spec_path(root, spec).relative_to(root.resolve()).as_posix()
     requested = {key: value for key, value in (("kind", kind), ("risk", risk), ("profile", profile))
                  if value is not None}
@@ -417,14 +649,15 @@ def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=Non
                     raise WorkflowError(f"Active task {task} fast-track setting does not match the request.")
                 return current
             if current["phase"] != "done":
-                raise WorkflowError(f"Task {state['task']} is still active in this worktree.")
+                raise WorkflowError(f"Task {task} is already open with spec {state['spec']}. Pick another task ID.")
         dirty = {}
         baseline = _snapshot(root, exclude=relative, details=dirty)
         fingerprints = {name: _worktree_file(root.resolve() / name) for name in dirty}
         state = {"schema": 1, "task": task, "spec": relative, "task_instance": uuid4().hex, **settings,
                  "baseline": baseline["snapshot"], "baseline_commit": baseline["commit"],
                  "baseline_files": fingerprints,
-                 "fast_track": bool(fast_track), "started_at": time.time()}
+                 "fast_track": bool(fast_track), "started_at": time.time(), **_take_starter(root, task)}
+        _release_holds(root, task)
         _write_state(path, state)
         return _describe(root, state)
 
@@ -442,17 +675,17 @@ def _approval_digest(root: Path, state: dict) -> str:
 
 
 def pending_approval(root: Path, task: str, *, with_context: bool = False) -> str | tuple[str, str, str]:
-    state = _require_state(_state_path(root))
-    if state["task"] != task:
-        raise WorkflowError(f"Active task is {state['task']}, not {task}.")
+    state = _require_state(_state_path(root, task))
     digest = _approval_digest(root, state)
     _require_approval_baseline(root, state)
     return (digest, state["task"], state["spec"]) if with_context else digest
 
 
 def _require_approval_baseline(root: Path, state: dict) -> None:
-    if state.get("approved") is None and _baseline(root, state)["snapshot"] != state["baseline"]:
-        raise WorkflowError("The worktree changed outside the specification and checks policy before approval. Restore the baseline first.")
+    if state.get("approved") is None and (changed := task_files(root, state)):
+        shown = ", ".join(list(changed)[:8]) + (" ..." if len(changed) > 8 else "")
+        raise WorkflowError(f"Files changed outside the specification before approval: {shown}. Restore them first. "
+                            "If another chat changed them, ask it to leave a note or hold them, or ask the user.")
 
 
 def approve(root: Path, task: str, *, expected: str | None = None, source: str | None = None,
@@ -467,11 +700,9 @@ def approve(root: Path, task: str, *, expected: str | None = None, source: str |
     """
     if source not in consent.SOURCES:
         raise WorkflowError("Approval needs a source: chat, terminal, or self.")
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
-        if state["task"] != task:
-            raise WorkflowError(f"Active task is {state['task']}, not {task}.")
         if source == "self" and not _self_approvable(state):
             raise WorkflowError("Only low-risk Fast Track feature, bugfix, and refactor tasks can be self-approved. "
                                 "Use request-approval and wait for the user's reply.")
@@ -519,11 +750,9 @@ def _public_pending(state: dict) -> dict | None:
 
 def request_approval(root: Path, task: str) -> dict:
     """Record the exact package the user is about to approve in chat."""
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
-        if state["task"] != task:
-            raise WorkflowError(f"Active task is {state['task']}, not {task}.")
         digest = _approval_digest(root, state)
         _require_approval_baseline(root, state)
         current = state.get("approval") if isinstance(state.get("approval"), dict) else {}
@@ -537,13 +766,13 @@ def request_approval(root: Path, task: str) -> dict:
         return _describe(root, state)
 
 
-def request_confirmation(root: Path, token: str, label: str, *, any_session: bool = False) -> dict:
+def request_confirmation(root: Path, token: str, label: str, *, any_session: bool = False,
+                         task: str | None = None) -> dict:
     """Ask the user to confirm an exact record (manual checks, human review) in chat.
 
-    The reply must come from the chat that owns the task, except for a takeover, which the user
-    confirms from the chat that wants the task.
+    The reply must come from the chat that owns the task unless ``any_session`` is set.
     """
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
         state["pending"] = {"kind": "confirm", "token": token, "code": consent.code(token),
@@ -553,8 +782,8 @@ def request_confirmation(root: Path, token: str, label: str, *, any_session: boo
         return _describe(root, state)
 
 
-def confirmed(root: Path, token: str) -> bool:
-    state = _read_state(_state_path(root)) or {}
+def confirmed(root: Path, token: str, task: str | None = None) -> bool:
+    state = _read_state(_state_path(root, task)) or {}
     return any(consent.valid(record, token=token) for record in state.get("confirmations", []))
 
 
@@ -565,52 +794,48 @@ def _drop_pending(path: Path) -> None:
         _write_state(path, state)
 
 
-def claim(root: Path, session: str | None) -> str | None:
-    """Bind the active task to the chat that first runs a devkit command for it. Return the owner."""
-    path = _state_path(root)
+def claim(root: Path, session: str | None, task: str | None = None, host: str | None = None) -> str | None:
+    """Give an unowned task to ``session`` (the hook calls this for task-changing commands). Return the owner."""
+    try:
+        path = _state_path(root, task)
+    except WorkflowError:
+        return None
     if not session or not path.exists():
         return None
     with _lock(path):
         state = _read_state(path)
         if state is None:
             return None
-        if not state.get("session") and _describe(root, state)["phase"] != "done":
+        if not state.get("session") and not isinstance(state.get("complete"), dict):
             state["session"] = session
+            if host:
+                state["host"] = host
             _write_state(path, state)
         return state.get("session")
 
 
 def release(root: Path, task: str) -> dict:
-    """Unbind the task so the next chat that runs a devkit command for it takes it over."""
-    path = _state_path(root)
+    """Move the task to the chat running `takeover` (the hook records it), or unbind it."""
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
-        if state["task"] != task:
-            raise WorkflowError(f"Active task is {state['task']}, not {task}.")
-        state.pop("session", None)
+        previous = state.get("session")
         state.pop("pending", None)
+        state.pop("session", None)
+        state.pop("host", None)
+        state.update(_take_starter(root, task))
         _write_state(path, state)
-        return _describe(root, state)
+    if previous and previous != state.get("session"):
+        add_note(root, f"Task {task} was moved to another chat with takeover. Stop working on it here.",
+                 to_session=previous, sender="takeover")
+    return _describe(root, state)
 
 
-def grant_from_prompt(root: Path, prompt: object, host: str, session: str | None = None) -> dict | None:
-    """Apply the user's message to a pending request. Called only by the prompt hook.
-
-    Only a message made entirely of approval words grants it. Any other message leaves the request
-    pending, so a question or a comment never approves and never silently cancels. A request from
-    another chat is left alone.
-    """
-    path = _state_path(root)
-    state = _read_state(path)
-    if not state or not isinstance(state.get("pending"), dict):
-        return None
+def _grant(root: Path, path: Path, state: dict, prompt: object, host: str) -> dict:
     pending = state["pending"]
-    owner = pending.get("session")
-    if owner and session and owner != session:
-        return None
     agreed = consent.affirmative(prompt, pending.get("code"))
     result = {"granted": False, "label": pending.get("label"), "code": pending.get("code"),
-              "kind": pending.get("kind")}
+              "kind": pending.get("kind"), "task": state["task"]}
     detail = f"{host}:{hashlib.sha256(str(prompt).encode('utf-8')).hexdigest()[:16]}"
     if not agreed:
         return result
@@ -634,14 +859,35 @@ def grant_from_prompt(root: Path, prompt: object, host: str, session: str | None
     return {**result, "granted": True}
 
 
+def grant_from_prompt(root: Path, prompt: object, host: str, session: str | None = None) -> dict | None:
+    """Apply the user's message to this chat's pending request. Called only by the prompt hook.
+
+    Only a message made entirely of approval words grants it. Any other message leaves the request
+    pending, so a question or a comment never approves and never silently cancels. Requests of
+    other chats' tasks are left alone.
+    """
+    candidates = []
+    for task, path, state in _task_entries(root):
+        pending = state.get("pending")
+        if not isinstance(pending, dict):
+            continue
+        owner = pending.get("session")
+        if owner and session and owner != session:
+            continue
+        candidates.append((0 if owner == session else 1, state.get("started_at", 0), path, state))
+    if not candidates:
+        return None
+    _, _, path, state = sorted(candidates, key=lambda item: (item[0], -item[1]))[0]
+    return _grant(root, path, state, prompt, host)
+
+
 def cancel(root: Path, task: str) -> dict:
-    """Clear the current worktree task, preserving all project files."""
-    path = _state_path(root)
+    """Close a task without completing it, preserving all project files."""
+    path = _state_path(root, task)
     with _lock(path):
-        state = _require_state(path)
-        if state["task"] != task:
-            raise WorkflowError(f"Active task is {state['task']}, not {task}.")
+        _require_state(path)
         path.unlink()
+    _release_holds(root, task)
     return _describe(root, None)
 
 
@@ -681,17 +927,17 @@ def _baseline_signature(state: dict, checks: dict) -> str:
     return hashlib.sha256(json.dumps(payload).encode("utf-8")).hexdigest()
 
 
-def capture_baseline(root: Path, *, log_output=None) -> dict:
+def capture_baseline(root: Path, *, log_output=None, task: str | None = None) -> dict:
     """Run the approved policy's reproduction or regression command at the starting product state."""
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
         requirement = policy.BASELINE_CHECKS.get(policy.dimensions(state)["kind"])
         if requirement is None:
             raise WorkflowError("Only bugfix and refactor tasks require a baseline check.")
-        before = _baseline(root, state)
-        if before["snapshot"] != state["baseline"]:
+        if task_files(root, state):
             raise WorkflowError("Restore the starting product baseline before capturing the check.")
+        before = _task_snapshot(root, state)
         config = _config(root)
         try:
             checks = policy.verification_config(config, state)
@@ -703,16 +949,17 @@ def capture_baseline(root: Path, *, log_output=None) -> dict:
         location = path.parent / "checks" / uuid4().hex
         results = _run_checks(root, {name: checks["commands"][name]}, checks["timeout"], location,
                               sys.stdout if log_output is None else log_output, expected_exit=expected_exit)
-        if before != _baseline(root, state) or _config(root) != config or _spec_digest(spec, ignore_progress=False) != raw_spec:
+        if (before["snapshot"] != _task_snapshot(root, state)["snapshot"] or _config(root) != config
+                or _spec_digest(spec, ignore_progress=False) != raw_spec):
             raise WorkflowError("The worktree, specification, or checks changed during baseline capture.")
         state["baseline_check"] = {"signature": _baseline_signature(state, checks), "check": name, **results[name]}
         _write_state(path, state)
         return _describe(root, state)
 
 
-def verify(root: Path, *, log_output=None) -> dict:
+def verify(root: Path, *, log_output=None, task: str | None = None) -> dict:
     """Run every approved check and save evidence for the exact source and plan it checked."""
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
         spec = _spec_path(root, state["spec"])
@@ -727,22 +974,22 @@ def verify(root: Path, *, log_output=None) -> dict:
             assessed = _require_valid(root, state, config)
             if unchecked := [key for key, checked in assessed["tasks"].items() if not checked]:
                 raise WorkflowError(f"Complete the unchecked tasks before verifying: {', '.join(unchecked)}.")
-            if assessed["kind"] in ("research", "review") and _baseline(root, state)["snapshot"] != state["baseline"]:
+            if assessed["kind"] in ("research", "review") and task_files(root, state):
                 raise WorkflowError(f"The product changed during this read-only {assessed['kind']} task.")
             if (state.get("approval") or {}).get("source") == "self":
                 _require_fast_track_scope(root, state, config)
             checked = assessed["checks"]
             id_ = uuid4().hex
             log_directory = path.parent / "checks" / id_
-            started_files = {}
-            before = _snapshot(root, config=config, details=started_files)
+            before = _task_snapshot(root, state, config=config)
+            started_files = before.pop("files")
             raw_spec = _spec_digest(spec, ignore_progress=False)
             if _digest(spec, state, _config(root)) != approved:
                 raise WorkflowError("The specification or checks changed before verification started. Approve them again.")
             checks = _run_checks(root, checked["commands"], checked["timeout"], log_directory,
                                  sys.stdout if log_output is None else log_output)
-            finished_files = {}
-            after = _snapshot(root, details=finished_files)
+            after = _task_snapshot(root, state)
+            finished_files = after.pop("files")
             if after != before or _spec_digest(spec, ignore_progress=False) != raw_spec:
                 changed = sorted(name for name in started_files.keys() | finished_files.keys()
                                  if started_files.get(name) != finished_files.get(name))
@@ -750,8 +997,6 @@ def verify(root: Path, *, log_output=None) -> dict:
                     changed.append(CHECKS.as_posix())
                 if _spec_digest(spec, ignore_progress=False) != raw_spec:
                     changed.append(state["spec"])
-                if before["commit"] != after["commit"]:
-                    changed.append("HEAD")
                 detail = ", ".join(dict.fromkeys(changed))
                 raise WorkflowError("The worktree, specification, or checks changed during verification."
                                     + (f" Changed: {detail}." if detail else "") + " Run verify again.")
@@ -798,10 +1043,8 @@ def fast_track_changes(root: Path, state: dict) -> dict:
             files[os.fsdecode(name)] = None if b"\0" in content else len(content.splitlines())
         except OSError:
             files[os.fsdecode(name)] = None
-    starting = state.get("baseline_files", {})
-    files = {name: count for name, count in files.items()
-             if starting.get(name) is None or starting.get(name) != _worktree_file(root / name)}
-    return files
+    own = task_files(root, state)
+    return {name: count for name, count in files.items() if name in own}
 
 
 def _require_fast_track_scope(root: Path, state: dict, config: bytes | None) -> None:
@@ -829,23 +1072,9 @@ def _require_fast_track_scope(root: Path, state: dict, config: bytes | None) -> 
                             "). Run request-approval and wait for the user's reply in chat.")
 
 
-def _changed_implementation(root: Path, state: dict) -> set[str]:
-    baseline = state.get("baseline_commit")
-    git_args = ["diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames",
-                "--ignore-submodules=none", "-z"]
-    if baseline:
-        paths = _git(root, *git_args, baseline, "--", ".")
-    else:
-        paths = _git(root, *git_args, "--cached", "--", ".") + _git(root, *git_args, "--", ".")
-        if _git(root, "rev-parse", "--verify", "--quiet", "HEAD", missing_head=True).strip():
-            paths += _git(root, "ls-files", "-z", "--")
-    paths += _git(root, "ls-files", "--others", "--exclude-standard", "-z", "--")
-    return {os.fsdecode(name) for name in paths.split(b"\0") if name} | state.get("baseline_files", {}).keys()
-
-
 def _evidence_path(root: Path, name: str) -> Path:
     if name.startswith("@evidence/"):
-        local = _state_path(root).parent / "evidence"
+        local = _base(root) / "evidence"
         if local.resolve() != local:
             raise WorkflowError("The worktree evidence directory cannot be a symbolic link.")
         return _spec_path(local, name.removeprefix("@evidence/"))
@@ -949,22 +1178,22 @@ def _prepare_evidence(root: Path, state: dict, requirement: str, *, implementati
         raise WorkflowError(f"Review evidence for {requirement} needs an approved review and a human or session identity.")
     if review and review_source == "session" and reviewer.strip().casefold() in ("self", "same", "implementer", "agent"):
         raise WorkflowError("Record the identity of an independent reviewer session.")
-    changed = _changed_implementation(root, state) if implementation else set()
+    changed = task_files(root, state) if implementation else {}
     spec_path = _spec_path(root, state["spec"])
     files = {}
-    read_only = assessed["kind"] in ("research", "review")
-    starting = state.get("baseline_files", {})
+    # Read-only tasks, and tasks that left no product change (a reverted experiment), link existing reports.
+    lenient = assessed["kind"] in ("research", "review") or not changed
     for name in implementation:
         path = _evidence_path(root, name)
         if name.startswith("@evidence/"):
-            if not read_only or not path.is_file():
-                raise WorkflowError(f"Only existing research and review reports can be linked from @evidence: {name}.")
-        elif path.is_relative_to(spec_path) or (read_only and not path.is_file()):
-            raise WorkflowError(f"Use a changed implementation path or an existing research or review artifact: {name}.")
+            if not lenient or not path.is_file():
+                raise WorkflowError(f"Only existing reports of read-only or no-change tasks can be linked from @evidence: {name}.")
+        elif path.is_relative_to(spec_path) or (lenient and not path.is_file()):
+            raise WorkflowError(f"Use a changed implementation path or an existing report: {name}.")
         fingerprint = _worktree_file(path)
-        if not read_only:
+        if not lenient:
             relative = path.relative_to(root.resolve()).as_posix()
-            if relative not in changed or starting.get(relative) == fingerprint:
+            if relative not in changed:
                 raise WorkflowError(f"Use a changed implementation path: {name}.")
         files[name] = fingerprint
     prior = state.get("evidence", {}).get(requirement, {})
@@ -991,16 +1220,17 @@ def _prepare_evidence(root: Path, state: dict, requirement: str, *, implementati
     return token, record
 
 
-def pending_evidence(root: Path, requirement: str, *, with_context: bool = False, **fields) -> str | tuple[str, str, str]:
-    state = _require_state(_state_path(root))
+def pending_evidence(root: Path, requirement: str, *, with_context: bool = False, task: str | None = None,
+                     **fields) -> str | tuple[str, str, str]:
+    state = _require_state(_state_path(root, task))
     token, _ = _prepare_evidence(root, state, requirement, **fields)
     return (token, state["task"], state["spec"]) if with_context else token
 
 
 def record_evidence(root: Path, requirement: str, *, expected: str | None = None,
-                    human_confirmed: bool = False, **fields) -> dict:
+                    human_confirmed: bool = False, task: str | None = None, **fields) -> dict:
     """Link implementation and review artifacts to a named requirement and the current receipt."""
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
         token, record = _prepare_evidence(root, state, requirement, **fields)
@@ -1036,15 +1266,16 @@ def _completion_token(root: Path, state: dict, attestations: tuple[str, ...]) ->
 
 
 def pending_completion(root: Path, attestations: tuple[str, ...] = (),
-                       *, with_context: bool = False) -> str | tuple[str, str, str]:
-    state = _require_state(_state_path(root))
+                       *, with_context: bool = False, task: str | None = None) -> str | tuple[str, str, str]:
+    state = _require_state(_state_path(root, task))
     token = _completion_token(root, state, attestations)
     return (token, state["task"], state["spec"]) if with_context else token
 
 
-def complete(root: Path, attestations: tuple[str, ...] = (), *, expected: str | None = None) -> dict:
+def complete(root: Path, attestations: tuple[str, ...] = (), *, expected: str | None = None,
+             task: str | None = None) -> dict:
     """Record completion only with current approvals, mapped checks, and manual acceptance."""
-    path = _state_path(root)
+    path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
         token = _completion_token(root, state, attestations)
@@ -1055,4 +1286,5 @@ def complete(root: Path, attestations: tuple[str, ...] = (), *, expected: str | 
             return current
         state["complete"] = {"receipt": state["verification"]["id"], "manual": sorted(set(attestations))}
         _write_state(path, state)
+        _release_holds(root, state["task"])
         return _describe(root, state)

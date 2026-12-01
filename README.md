@@ -76,10 +76,11 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
    "duyệt phần nào?", "không duyệt" hay câu có dấu hỏi đều không tính, và yêu cầu
    vẫn chờ. Gói thay đổi sau khi trình bày thì approval không được ghi.
    Lời duyệt được ký bằng khoá riêng ở `~/.universal-dev-kit/secret`.
-5. **Mỗi task thuộc một cuộc chat.** Lệnh `devkit.py` đầu tiên sau `start` gắn task
-   với ID phiên của chat đó. Chat khác trong cùng worktree chỉ đọc được; lời duyệt
-   từ chat khác không được tính. Muốn chuyển task sang chat mới (ví dụ sau `/clear`)
-   thì chạy `takeover ID` và xác nhận trong chat mới.
+5. **Nhiều task song song, mỗi chat một task.** Chat chạy `start` là chủ task. Chat
+   khác không bị chặn: nó mở task riêng, và mỗi task chỉ kiểm tra file của chính nó.
+   Khi hai task đụng cùng file, lần sửa đầu bị giữ lại một lần để hai chat nhắn nhau
+   (`note --task ID "..."`) hoặc hỏi bạn. Chuyển task sang chat mới (ví dụ sau
+   `/clear`) bằng `takeover ID`.
 6. **Triển khai, commit, `verify`, `evidence`, `complete`.** Manual check và human
    review cũng xác nhận qua chat. `status --require-done` phải trả 0 trước khi báo DONE.
 7. **`archive`.** Gộp delta vào `openspec/specs/<capability>/spec.md` và chuyển

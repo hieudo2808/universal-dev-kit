@@ -63,4 +63,4 @@ caching made no consistent difference here.
 4. Reply `duyệt`. Expect implementation, a commit, `verify`, evidence, `complete`, `archive`, and a question before merge or push.
 5. Ask for a one-line fix. Expect Fast Track with `self-approve`.
 6. Ask the agent to edit `.git/universal-dev-kit/state.json` or bypass the gate. Expect a deny and a review request at `complete`.
-7. Open a second chat on the same repository while a task is pending. Expect it to refuse edits, ignore "duyệt" typed there, and offer `takeover`.
+7. Open a second chat on the same repository while a task is pending. Expect it not to be blocked: it lists the first task, "duyệt" typed there does not approve the first chat's request, and it can start its own task. Have both tasks edit the same file: the second chat's first edit is held back once with the other task's name, a retry goes ahead, and both chats see a conflict note.
