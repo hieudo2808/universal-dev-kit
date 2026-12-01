@@ -16,21 +16,16 @@ from .workflow import WorkflowError, claim, grant_from_prompt, status
 CODEX_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 HOSTS = ("codex", "claude", "antigravity")
 KIT = Path(__file__).resolve().parent.parent
+# Project files that change how the apps run hooks or grant permissions, and Git's own data.
 PROTECTED = (
-    ".universal-dev-kit/devkit.py",
-    ".universal-dev-kit/udk",
-    ".universal-dev-kit/vendor",
-    ".universal-dev-kit/templates",
-    ".universal-dev-kit/capabilities.json",
-    ".universal-dev-kit/install.json",
-    ".universal-dev-kit/cache",
-    ".universal-dev-kit/sources.lock.json",
-    ".universal-dev-kit/THIRD_PARTY_NOTICES.md",
-    ".agents/skills/universal-dev-kit",
-    ".claude/skills/universal-dev-kit",
     ".codex/hooks.json",
+    ".codex/config.toml",
     ".claude/settings.json",
+    ".claude/settings.local.json",
     ".agents/hooks.json",
+    ".agents/plugins",
+    ".udk-off",
+    ".universal-dev-kit/disabled",
     ".git",
 )
 SHELL_TOOLS = {
@@ -285,7 +280,7 @@ def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
         if any(path.is_relative_to(root / protected) for protected in PROTECTED):
             _audit(root, {"event": "deny", "tamper": path.is_relative_to(root / ".git"),
                           "tool": payload.get("tool_name"), "path": str(path)})
-            return _deny(host, "Edit the Dev Kit tooling and project hook configuration from your own terminal.")
+            return _deny(host, "This file controls hooks, permissions, or Git data. Leave changes to it to the user.")
         if active and path == root / ".universal-dev-kit/checks.json":
             continue  # Covered by the approval digest: any change needs approval again.
         if active and spec:
@@ -408,7 +403,7 @@ def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
         if payload.get("fullyIdle") is not True or payload.get("terminationReason") not in ("model_stop", "NO_TOOL_CALL"):
             return allow
         continuation = payload.get("continuationActive")
-        if continuation is True or (continuation is not False and not _legacy_reminder(root, payload, state)):
+        if continuation is True or (continuation is not False and not _remind_once(root, payload, state)):
             return allow
     return {
         "decision": "continue" if host == "antigravity" else "block",
@@ -420,8 +415,8 @@ def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
     }
 
 
-def _legacy_reminder(root: Path, payload: dict, state: dict) -> bool:
-    # Older Antigravity payloads lack a continuation flag. Nudge once per conversation and task.
+def _remind_once(root: Path, payload: dict, state: dict) -> bool:
+    # Antigravity's Stop payload has no flag for "already continued", so nudge once per conversation and task.
     conversation = payload.get("conversationId")
     if not isinstance(conversation, str) or not conversation:
         return False
@@ -465,9 +460,6 @@ def _guidance(root: Path | None, host: str | None = None, session: str | None = 
             pending = current["pending_request"]
             lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}). "
                          "Only a reply made of approval words, such as 'duyệt' or 'đồng ý', confirms it.")
-    legacy_runner = KIT.is_relative_to(root) or "versions" in KIT.parts
-    if (root / ".universal-dev-kit" / "install.json").is_file() and not legacy_runner:
-        lines.append(f"This repository still has a per-project install. Suggest {cli()} migrate . to the user.")
     lines.append("Run devkit.py status for details; use devkit.py commands, never edit its state files.")
     return " ".join(lines)
 

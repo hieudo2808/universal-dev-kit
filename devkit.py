@@ -19,7 +19,7 @@ import shutil  # noqa: E402
 import subprocess  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from udk import adapters, archive, bootstrap, catalog, consent, hooks, policy, registry, routes, spec, userlevel, workflow
+from udk import archive, bootstrap, catalog, consent, hooks, policy, registry, routes, spec, userlevel, workflow
 
 KIT = Path(__file__).resolve().parent
 WORKFLOW_COMMANDS = ("start", "status", "validate", "approve", "request-approval", "self-approve", "baseline",
@@ -32,9 +32,6 @@ class Pending(Exception):
 
 
 def _project(path: Path | None = None) -> Path:
-    # Native hooks may start in a nested directory. Copied commands also work from elsewhere.
-    if path is None and KIT.name == ".universal-dev-kit":
-        path = KIT.parent
     return workflow.root_from(path or Path.cwd())
 
 
@@ -84,16 +81,6 @@ def _state(data: dict, as_json: bool) -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    setup = commands.add_parser("init", help="Install project-local adapters (legacy per-project mode).")
-    setup.add_argument("project", type=Path)
-    setup.add_argument("--hosts", default=",".join(hooks.HOSTS), help="Comma-separated host IDs.")
-    setup.add_argument("--no-hooks", action="store_true", help="Install shared instructions without native hooks.")
-    setup.add_argument("--mode", choices=("shared", "standalone"),
-                       help="Keep the existing mode or default to shared for a new project.")
-    teardown = commands.add_parser("uninstall", help="Remove the Dev Kit's managed project entries.")
-    teardown.add_argument("project", type=Path)
-    migrate = commands.add_parser("migrate", help="Move a per-project install to the user-level install.")
-    migrate.add_argument("project", type=Path)
     user = commands.add_parser("install-user", help="Install user-level hooks and instructions for a host.")
     user.add_argument("--hosts", default="claude,codex,antigravity",
                       help="Comma-separated: claude, codex, antigravity (default: all three).")
@@ -192,11 +179,6 @@ def _parser() -> argparse.ArgumentParser:
                                     help="Task requirement or affected capability. Repeat as needed.")
         elif name == "read-skill":
             capability.add_argument("reference")
-    hook = commands.add_parser("hook", help=argparse.SUPPRESS)
-    hook.add_argument("--host", choices=hooks.HOSTS, required=True)
-    hook.add_argument("--event", choices=("session-start", "prompt", "pre-tool-use", "post-tool-use", "stop"),
-                      required=True)
-    hook.add_argument("--project", type=Path)
     return parser
 
 
@@ -365,15 +347,6 @@ def _capability_command(args: argparse.Namespace) -> dict:
                            limit=args.limit, skill_roots=roots, candidates=routes.candidates(args.stage))
 
 
-def _hook(args: argparse.Namespace) -> None:
-    from udk import hookcli
-
-    argv = ["--host", args.host, "--event", args.event]
-    if args.project:
-        argv += ["--project", str(args.project)]
-    hookcli.main(argv)
-
-
 def _config(args: argparse.Namespace) -> None:
     value = bootstrap.config()
     owners = [owner for owner in value.get("owners", []) if isinstance(owner, str)]
@@ -398,21 +371,8 @@ def main() -> int:
     args = _parser().parse_args()
     try:
         command = args.command
-        if command == "hook":
-            _hook(args)
-        elif command in WORKFLOW_COMMANDS:
+        if command in WORKFLOW_COMMANDS:
             return _workflow_command(args)
-        elif command == "init":
-            hosts = tuple(dict.fromkeys(name.strip().lower() for name in args.hosts.split(",")))
-            if not hosts or any(name not in hooks.HOSTS for name in hosts):
-                raise adapters.AdapterError(f"Valid hosts: {', '.join(hooks.HOSTS)}.")
-            _json(adapters.install(_project(args.project), KIT, hosts, not args.no_hooks, mode=args.mode))
-        elif command == "uninstall":
-            _json(adapters.uninstall(_project(args.project)))
-        elif command == "migrate":
-            result = adapters.uninstall(_project(args.project))
-            _json({**result, "message": "Per-project adapters removed. Specs, task state, and checks.json were kept. "
-                                        "The user-level plugin or install-user hooks now handle this repository."})
         elif command == "install-user":
             hosts = tuple(dict.fromkeys(name.strip().lower() for name in args.hosts.split(",")))
             _json(userlevel.install(KIT, hosts, remove=args.remove))
@@ -459,7 +419,7 @@ def main() -> int:
         else:
             print(f"Universal Dev Kit: {pending}", file=sys.stderr)
         return PENDING_EXIT
-    except (workflow.WorkflowError, adapters.AdapterError, registry.RegistryError, userlevel.UserLevelError,
+    except (workflow.WorkflowError, registry.RegistryError, userlevel.UserLevelError,
             ValueError, *catalog.ERRORS) as exc:
         if getattr(args, "json", False):
             _json({"error": str(exc)})

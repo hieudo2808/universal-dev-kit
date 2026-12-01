@@ -14,8 +14,7 @@ Windows, where python3 is often only the Microsoft Store alias, and python3 else
 go in rules/AGENTS.md: any other file in rules/ needs a trigger in YAML frontmatter or is ignored.
 
 Every entry is marked as managed and ``remove=True`` takes it out again, leaving the user's own
-entries untouched. The plugins in this repository (.claude-plugin/, .codex-plugin/) are the
-alternative for Claude and Codex once the repository is published; do not enable both.
+entries untouched. This is the only way UDK is installed.
 """
 
 from __future__ import annotations

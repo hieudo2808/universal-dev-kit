@@ -2,8 +2,8 @@
 
 | App | Cài đặt | Ngữ cảnh | Gác công cụ | Ghi nhận đồng ý | Stop |
 |---|---|---|---|---|---|
-| Claude app (Code) | `install-user` ghi `~/.claude/settings.json`; hoặc plugin `.claude-plugin/` với `hooks/hooks.json` | `SessionStart`, `UserPromptSubmit` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`, `PowerShell`; `PostToolUse` ghi audit lệnh shell | `UserPromptSubmit` đọc trường `prompt` | `block` khi chưa có verify hiện hành |
-| Codex app | `install-user` ghi `~/.codex/hooks.json` và `[features] hooks = true`; hoặc plugin `.codex-plugin/` với `hooks/codex-hooks.json` | `SessionStart`, `UserPromptSubmit` | `apply_patch`, `Edit`, `Write` và tên công cụ shell (`Bash`, `shell`, `exec_command`, `local_shell`, `unified_exec`, `shell_command`) | `UserPromptSubmit` | `block` |
+| Claude app (Code) | `install-user` ghi `~/.claude/settings.json` | `SessionStart`, `UserPromptSubmit` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash`, `PowerShell`; `PostToolUse` ghi audit lệnh shell | `UserPromptSubmit` đọc trường `prompt` | `block` khi chưa có verify hiện hành |
+| Codex app | `install-user` ghi `~/.codex/hooks.json` và `[features] hooks = true` | `SessionStart`, `UserPromptSubmit` | `apply_patch`, `Edit`, `Write` và tên công cụ shell (`Bash`, `shell`, `exec_command`, `local_shell`, `unified_exec`, `shell_command`) | `UserPromptSubmit` | `block` |
 | Antigravity IDE | `install-user` tạo plugin `~/.gemini/config/plugins/universal-dev-kit/` với `hooks.json`, `udk_hook.py`, `rules/AGENTS.md`, `skills/`. Lệnh hook là `python udk_hook.py …` trên Windows, `python3` nơi khác (Antigravity không có trường lệnh theo hệ điều hành) | `PreInvocation` ở `invocationNum == 0`, trả `ephemeralMessage` | Công cụ sửa file và `run_command` (`toolCall.args.CommandLine`). Thao tác không bị chặn hiện trả `ask`; chốt `allow` hay `ask` sau khi có payload thật | `lastUserInput` (tài liệu trên mạng ghi là trường chung của mọi payload) | `continue` |
 
 Lời duyệt chỉ được tính khi cả tin nhắn gồm các từ duyệt trong bộ từ cố định
@@ -35,5 +35,5 @@ python -B devkit.py source-check
 ~~~
 
 `tests/test_autoflow.py` phủ duyệt qua chat, gắn task với chat, kiểm tra cuối lượt, chữ ký, Fast Track, gác shell,
-audit, validator OpenSpec, archive, bootstrap, cài đặt cấp user và file plugin.
+audit, validator OpenSpec, archive, bootstrap, cài đặt cấp user và lệnh hook dưới cmd, PowerShell.
 Kết quả E2E trên host thật nằm trong [acceptance](acceptance.md).

@@ -29,7 +29,7 @@ def _options(argv: list[str]) -> dict:
 
 def _payload() -> object:
     try:
-        stream = getattr(sys.stdin, "buffer", None)  # Per-project bootstraps replay stdin as text.
+        stream = getattr(sys.stdin, "buffer", None)  # Tests may replace stdin with a text stream.
         raw = stream.read().decode("utf-8-sig") if stream else sys.stdin.read().lstrip("﻿")
         return json.loads(raw or "{}")
     except (UnicodeDecodeError, ValueError):

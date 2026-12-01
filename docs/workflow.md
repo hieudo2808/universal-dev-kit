@@ -202,9 +202,9 @@ JSON trên stdout và log lệnh trên stderr. Một commit mới cũng làm rec
 commit trước lần kiểm chứng dùng để bàn giao.
 
 ~~~powershell
-python .universal-dev-kit/devkit.py evidence R1 --implementation src/filter.ts --check test
-python .universal-dev-kit/devkit.py evidence '@task' --review '@evidence/review.json' --reviewer 'review-session-42' --review-source session
-python .universal-dev-kit/devkit.py complete --accept 'Keyboard navigation'
+python devkit.py evidence R1 --implementation src/filter.ts --check test
+python devkit.py evidence '@task' --review '@evidence/review.json' --reviewer 'review-session-42' --review-source session
+python devkit.py complete --accept 'Keyboard navigation'
 ~~~
 
 `evidence` có thể được gọi nhiều lần trên một receipt. Task sửa phần mềm

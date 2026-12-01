@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -212,5 +211,3 @@ def write_checks(root: Path, proposal: dict, *, overwrite: bool = False) -> bool
     return True
 
 
-def python_executable() -> str:
-    return shutil.which("python3") or shutil.which("python") or "python"

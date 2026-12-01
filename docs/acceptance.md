@@ -1,13 +1,11 @@
 # Acceptance
 
-## Plugin-level end-to-end (Windows, Python 3.15, Git Bash)
+## Hook-level end-to-end (Windows, Python 3.15)
 
-A disposable Git project was driven through the hook commands from
-`hooks/hooks.json` (at the time a `sh` launcher, since replaced) with Claude Code
-style payloads, plus the CLI an agent would run. The plugin hooks
-now go through `hooks/udk-hook.js` (`node -e`), which was checked under Git Bash
-and PowerShell; `tests/test_autoflow.py` covers the launcher, including denying an
-edit when the Python side fails.
+A disposable Git project was driven through the hook commands with Claude Code style
+payloads, plus the CLI an agent would run. `tests/test_native_flow.py` repeats this for all
+three apps by running the exact commands `install-user` writes, under `cmd /c` on Windows
+and `sh -c` elsewhere.
 
 | Step | Observed |
 |---|---|
@@ -46,13 +44,12 @@ planned after the repository is published.
 Measured per `PreToolUse` call on a 200-file repository with no active task. Starting a bare
 Python process takes about 0.13 s here.
 
-| Path | Before | After |
+| Event | Before | After |
 |---|---|---|
-| `devkit.py hook` (install-user) | 0.86 s | about 0.37 s |
-| `hooks/udk-hook.js` (plugin) | 1.22 s | about 0.45 s |
+| `PreToolUse` | 0.86 s | about 0.43 s |
+| `UserPromptSubmit` and `Stop` (once per turn, run `git status`) | n/a | about 0.65 s |
 
-The hook path now skips argparse and the rest of the CLI, and the plugin launcher no longer
-probes the Python version before every call.
+The hook path skips argparse and the rest of the CLI.
 
 ## Checklist per app
 

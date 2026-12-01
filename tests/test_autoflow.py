@@ -2,7 +2,6 @@ import udk_test_env  # noqa: F401  (isolates the consent key)
 import io
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -637,48 +636,6 @@ class InstallTests(unittest.TestCase):
         for _, guides in routes.ROUTES.values():
             for source, path in guides:
                 self.assertIn(PurePosixPath(path).parent.name, registry.BUNDLED_GUIDES.get(source, ()), path)
-
-    def test_plugin_files(self):
-        for manifest in (".claude-plugin/plugin.json", ".codex-plugin/plugin.json"):
-            self.assertEqual(json.loads((KIT / manifest).read_text())["name"], "universal-dev-kit")
-        codex = json.loads((KIT / ".codex-plugin/plugin.json").read_text())
-        self.assertTrue((KIT / codex["hooks"]).is_file())
-        self.assertTrue((KIT / codex["skills"] / "universal-dev-kit/SKILL.md").is_file())
-        marketplace = json.loads((KIT / ".agents/plugins/marketplace.json").read_text())
-        self.assertEqual(marketplace["plugins"][0]["name"], "universal-dev-kit")
-        for name, host in (("hooks/hooks.json", "claude"), ("hooks/codex-hooks.json", "codex")):
-            doc = json.loads((KIT / name).read_text())
-            self.assertEqual(set(doc["hooks"]), {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"})
-            self.assertIn("Bash", doc["hooks"]["PreToolUse"][0]["matcher"])
-            for groups in doc["hooks"].values():
-                command = groups[0]["hooks"][0]["command"]
-                self.assertTrue(command.startswith("node -e "), command)
-                self.assertIn(f" {host} ", command + " ")
-        self.assertEqual((KIT / "skills/universal-dev-kit/SKILL.md").read_text(encoding="utf-8"),
-                         (KIT / "templates/SKILL.md").read_text(encoding="utf-8"))
-
-    @unittest.skipUnless(shutil.which("node"), "The plugin launcher needs Node.js")
-    def test_launcher_runs_hook_and_fails_closed(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            project = Path(temporary, "repo")
-            project.mkdir()
-            git(project, "init", "-q")
-            payload = json.dumps({"cwd": str(project), "tool_name": "Write",
-                                  "tool_input": {"file_path": str(project / "a.txt")}})
-            launcher = KIT / "hooks" / "udk-hook.js"
-            reply = subprocess.run(["node", str(launcher), "claude", "pre-tool-use"], input=payload,
-                                   capture_output=True, text=True, encoding="utf-8", check=True)
-            self.assertEqual(json.loads(reply.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
-            broken = Path(temporary, "kit", "hooks")
-            broken.mkdir(parents=True)
-            shutil.copy(launcher, broken / "udk-hook.js")
-            (broken.parent / "devkit.py").write_text("raise SystemExit(5)\n", encoding="utf-8")
-            reply = subprocess.run(["node", str(broken / "udk-hook.js"), "claude", "pre-tool-use"], input=payload,
-                                   capture_output=True, text=True, encoding="utf-8", check=True)
-            self.assertEqual(json.loads(reply.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
-            reply = subprocess.run(["node", str(broken / "udk-hook.js"), "claude", "stop"], input="{}",
-                                   capture_output=True, text=True, encoding="utf-8", check=True)
-            self.assertEqual(reply.stdout, "")
 
 
 if __name__ == "__main__":

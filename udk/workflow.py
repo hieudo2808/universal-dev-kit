@@ -360,8 +360,7 @@ def validate(root: Path) -> dict:
 
 
 def _baseline(root: Path, state: dict) -> dict:
-    # Schema-1 in-flight tasks use their original baseline algorithm.
-    return _snapshot(root, exclude=state["spec"], exclude_checks="baseline_commit" in state)
+    return _snapshot(root, exclude=state["spec"])
 
 
 def start(root: Path, task: str, spec: str, *, kind=None, risk=None, profile=None,

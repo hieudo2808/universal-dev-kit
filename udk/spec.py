@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import catalog, policy, workflow
+from . import catalog, policy
 
 TEMPLATES = {
     "proposal.md": "proposal",
@@ -72,9 +72,3 @@ def scaffold_fast_track(root: Path, task: str, relative: str) -> None:
         stage.rename(destination)
 
 
-def require_filled_draft(kit: Path, root: Path, task: str) -> None:
-    """Validate scaffold contents for callers of the original API."""
-    draft = root / "openspec" / "changes" / task
-    issues = policy.specification(draft)["issues"]
-    if issues:
-        raise workflow.WorkflowError("Fill in the specification draft before approving:\n- " + "\n- ".join(issues))

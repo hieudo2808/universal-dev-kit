@@ -23,10 +23,10 @@ class HookTests(unittest.TestCase):
     def test_codex_patch_reports_all_paths_including_moves_and_crlf(self):
         for newline in ("\n", "\r\n"):
             patch = newline.join(("*** Begin Patch", "*** Update File: ordinary.txt",
-                                  "*** Move to: .universal-dev-kit/capabilities.json", "*** End Patch"))
+                                  "*** Move to: .claude/settings.json", "*** End Patch"))
             self.assert_decision("codex", {"tool_input": {"command": patch}}, "deny")
         self.assert_decision("codex", {"tool_input": {"patch": "*** Add File: ordinary.txt\n"}}, "allow")
-        self.assert_decision("codex", {"tool_input": {"file_path": ".universal-dev-kit/capabilities.json"}}, "deny")
+        self.assert_decision("codex", {"tool_input": {"file_path": ".claude/settings.json"}}, "deny")
 
     def test_varied_structured_inputs_fail_closed_when_destination_is_malformed(self):
         for host, payload in (
@@ -40,7 +40,7 @@ class HookTests(unittest.TestCase):
             with self.subTest(host=host, payload=payload):
                 self.assert_decision(host, payload, "deny", phase="verified")
         self.assert_decision("antigravity", {"toolCall": {"args": {
-            "Path": ".universal-dev-kit/capabilities.json", "TargetFile": "ordinary.txt",
+            "Path": ".claude/settings.json", "TargetFile": "ordinary.txt",
         }}}, "deny")
 
     def test_clarify_supports_prospective_custom_spec_and_open_spec_trace(self):

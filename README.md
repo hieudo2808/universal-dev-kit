@@ -7,7 +7,7 @@ trong chat, triển khai, kiểm chứng, lưu bằng chứng và archive.
 
 ## Cài đặt
 
-Cần Python 3.10+ và Git. Node 20+ cho launcher của plugin và cho `search`.
+Cần Python 3.10+ và Git. Node 20+ chỉ cần cho `search`.
 
 Clone repo về một chỗ cố định (hook trỏ vào bản clone này), rồi chạy:
 
@@ -33,12 +33,6 @@ PowerShell không chạy được lệnh có token đầu bị bọc nháy. Sau 
 hook mới). Tắt UDK cho chính repo của kit nếu bạn sửa nó:
 `python devkit.py config --disable-repo .`
 
-**Cách khác cho Claude và Codex: plugin.** Repo có sẵn `.claude-plugin/` (Claude)
-và `.codex-plugin/` cùng `.agents/plugins/marketplace.json` (Codex). Hai plugin
-dùng chung launcher `hooks/udk-hook.js` qua `node -e`, nên chạy được dưới cmd,
-PowerShell và shell POSIX. Thêm marketplace từ repo GitHub trong app rồi cài
-`universal-dev-kit`. Đừng bật cả plugin lẫn `install-user` cho cùng một app.
-
 **Cấu hình một lần:**
 
 ~~~powershell
@@ -49,9 +43,6 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
 `.universal-dev-kit/checks.json`. Repo của người khác giữ các file đó cục bộ qua
 `.git/info/exclude`. Tắt cho một repo: tạo file `.udk-off` ở gốc repo hoặc chạy
 `config --disable-repo PATH`.
-
-Project đã cài theo kiểu cũ (`init`) chạy `python devkit.py migrate PROJECT` để gỡ
-adapter cấp project, giữ nguyên spec, trạng thái và `checks.json`.
 
 ## Agent tự làm gì
 
