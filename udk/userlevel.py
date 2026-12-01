@@ -276,9 +276,9 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
     if remove:
         if not _uses_shared_skill(home) and skill.is_file() and _pointer(kit) in skill.read_text(encoding="utf-8"):
             shutil.rmtree(skill.parent)
-    else:
+    elif {"claude", "codex"} & set(hosts):  # Antigravity carries its own copy in the plugin.
         skill.parent.mkdir(parents=True, exist_ok=True)
         skill.write_text(_skill(kit), encoding="utf-8")
-    return {"hosts": changed, "skill": str(skill), "removed": remove,
+    return {"hosts": changed, "skill": str(skill) if skill.is_file() else None, "removed": remove,
             "note": "Restart each app. Codex and Antigravity ask you to trust new hooks; Claude may ask you to "
                     "review hook changes. Disable this kit's own repository with config --disable-repo."}

@@ -629,6 +629,8 @@ class InstallTests(unittest.TestCase):
             userlevel.install(KIT, ("codex",), home=home)
             userlevel.install(KIT, ("codex",), remove=True, home=home)
             self.assertFalse(skill.exists())
+            userlevel.install(KIT, ("antigravity",), home=home)
+            self.assertFalse(skill.exists())  # Antigravity uses the copy inside its plugin.
 
     def test_routes_are_searchable_guides(self):
         from pathlib import PurePosixPath
