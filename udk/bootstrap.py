@@ -105,7 +105,7 @@ def initialize_blocker(path: Path) -> str | None:
     if not folder.is_dir():
         return f"{folder} is not a folder."
     if find_repository(folder):
-        return None if find_repository(folder) == folder else f"{folder} is already inside a Git repository."
+        return f"{folder} already belongs to a Git repository."
     home = Path.home().resolve()
     if folder.parent == folder or folder == home or home.is_relative_to(folder):
         return f"{folder} is a drive root or your home folder. Open the project folder itself."
@@ -123,12 +123,12 @@ def initialize_blocker(path: Path) -> str | None:
 
 def initialize(path: Path) -> Path:
     """Create a local Git repository with one snapshot commit of the existing files. Nothing is pushed."""
-    reason = initialize_blocker(path)
-    if reason:
-        raise BootstrapError(reason)
     root = path.resolve()
     if (root / ".git").exists():
         return root
+    reason = initialize_blocker(path)
+    if reason:
+        raise BootstrapError(reason)
     _git(root, "init", "-q")
     try:
         exclude = root / ".git" / "info" / "exclude"

@@ -571,6 +571,19 @@ class NoGitTests(unittest.TestCase):
         self.assertEqual(reply.get("decision"), "block")
         self.assertIn("app.txt", reply["reason"])
 
+    def test_turned_off_repository_is_not_watched(self):
+        repo = self.base / "kit"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        (repo / ".udk-off").write_text("", encoding="utf-8")
+        payload = {"cwd": str(repo), "session_id": "s", "prompt": "hi"}
+        self.assertIsNone(hooks.repository(repo))
+        self.assertEqual(hooks._watched(payload, None), [])
+        hooks.handle("claude", "prompt", None, payload)
+        (repo / "x.txt").write_text("x\n", encoding="utf-8")
+        self.assertEqual(hooks.handle("claude", "step", None, payload), {})
+        self.assertEqual(self.decision(self.edit(repo, repo / "x.txt")), "allow")
+
     def test_home_and_drive_root_never_get_a_repository(self):
         self.assertIsNotNone(bootstrap.initialize_blocker(Path.home()))
         self.assertIsNotNone(bootstrap.initialize_blocker(Path(Path.home().anchor)))
