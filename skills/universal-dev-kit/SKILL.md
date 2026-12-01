@@ -104,7 +104,8 @@ its technique inside this lifecycle instead.
 
 ## 6. Verify, evidence, complete, archive
 
-1. Commit the work on the task branch (`git add -A` and `git commit`).
+1. Commit the work: `git add` only your task's files (by name, never `git add -A`, since
+   other chats may have changes here), then `git commit`.
 2. `udk verify`. It refuses uncommitted work; do not pass `--allow-dirty` unless the
    user asked. Read the real output. Fix failures and repeat from step 1.
 3. `udk evidence R1 --implementation PATH --check ID` for each requirement.

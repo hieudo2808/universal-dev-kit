@@ -674,6 +674,29 @@ class ParallelTaskTests(Repository):
         hooks.handle("codex", "prompt", None, {"cwd": parent, "session_id": "G", "prompt": "duyệt"})
         self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
 
+    def test_a_file_both_tasks_hold_belongs_to_both(self):
+        self.approved("a", "A")
+        self.approved("b", "B")
+        hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "A"))
+        for _ in range(2):  # Held back once, then the retry goes ahead.
+            hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "B"))
+        (self.root / "app.txt").write_text("both\n", encoding="utf-8")
+        for task in ("a", "b"):
+            self.assertIn("app.txt", workflow.task_files(self.root, workflow.status(self.root, task=task)))
+            self.assertIn("app.txt", workflow.own_files(self.root, task))
+
+    def test_commands_naming_a_task_accept_the_task_option(self):
+        self.change()
+        run = [sys.executable, "-B", str(KIT / "devkit.py")]
+        result = subprocess.run([*run, "request-approval", "--task", "task"], cwd=self.root,
+                                capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIsNotNone(workflow.status(self.root, task="task")["pending_request"])
+        for args in (["takeover"], ["takeover", "task", "--task", "other"]):
+            refused = subprocess.run([*run, *args], cwd=self.root, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(refused.returncode, 1)
+            self.assertIn("Name one task", refused.stderr)
+
     def test_legacy_state_moves_to_the_task_folder(self):
         self.change()
         base = workflow._base(self.root)

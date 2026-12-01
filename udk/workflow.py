@@ -590,7 +590,8 @@ def task_files(root: Path, state: dict) -> dict[str, str]:
     starting = state.get("baseline_files", {})
     # Files dirty at the start count once they change, even back to the committed content.
     names = {os.fsdecode(name) for name in raw.split(b"\0") if name} | set(starting)
-    others = held_by_others(root, state["task"])
+    mine = holds(root, state["task"])  # A file both tasks hold stays with each of them.
+    others = {name: holder for name, holder in held_by_others(root, state["task"]).items() if name not in mine}
     result = {}
     for name in sorted(names):
         if _workflow_path(name, state) or name in others:

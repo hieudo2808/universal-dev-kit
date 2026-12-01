@@ -24,6 +24,7 @@ from udk import archive, bootstrap, catalog, consent, hooks, policy, registry, r
 KIT = Path(__file__).resolve().parent
 WORKFLOW_COMMANDS = ("start", "status", "validate", "approve", "request-approval", "self-approve", "baseline",
                      "verify", "evidence", "complete", "archive", "cancel", "takeover")
+POSITIONAL_TASK = {"start", "approve", "request-approval", "self-approve", "cancel", "takeover"}
 PENDING_EXIT = 3
 
 
@@ -104,8 +105,9 @@ def _parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name)
         command.add_argument("--project", type=Path)
         command.add_argument("--json", action="store_true")
-        if name in {"start", "approve", "request-approval", "self-approve", "cancel", "takeover"}:
-            command.add_argument("task")
+        if name in POSITIONAL_TASK:
+            command.add_argument("positional_task", nargs="?", metavar="task")
+            command.add_argument("--task", help="Task ID, the same as the positional argument.")
         else:
             command.add_argument("--task", help="Task ID; required when more than one task is open here.")
         if name == "start":
@@ -295,8 +297,19 @@ def _several(error: workflow.SeveralTasks, as_json: bool) -> None:
     print("Pass --task ID to choose one.")
 
 
+def _task_argument(args: argparse.Namespace) -> None:
+    """Commands that name their task take it as the positional argument or as --task."""
+    if args.command not in POSITIONAL_TASK:
+        return
+    given = {value for value in (args.positional_task, args.task) if value}
+    if len(given) != 1:
+        raise workflow.WorkflowError(f"Name one task for {args.command}: {args.command} ID or {args.command} --task ID.")
+    args.task = given.pop()
+
+
 def _workflow_command(args: argparse.Namespace) -> int:
     created: list[str] = []
+    _task_argument(args)
     task = getattr(args, "task", None)
     if args.command == "start":
         project, created = _start_project(args)

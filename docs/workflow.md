@@ -169,6 +169,12 @@ Khi có hơn một task, lệnh cần `--task ID`; thiếu thì `status` liệt 
   `devkit.py note --task ID "..." --from TASK-CỦA-MÌNH`, hoặc hỏi người dùng. Sửa lại
   trong 10 phút thì được, và cả hai task nhận ghi chú xung đột. Ghi chú hiện một lần
   trong ngữ cảnh prompt hoặc bước kế tiếp của chat nhận.
+- **Cùng thư mục là cùng nhánh.** Các chat dùng chung một thư mục làm việc thì commit
+  lên cùng một nhánh (nhánh của task mở trước). Mỗi task cần nhánh riêng thì mỗi chat
+  dùng một worktree riêng. Khi commit, chỉ `git add` file của task mình.
+- **File chung.** File mà cả hai task cùng sửa là file của cả hai: `verify` của mỗi task
+  đều đòi file đó đã commit.
+- **ID task.** Lệnh nào nhận ID cũng nhận `--task ID`, ví dụ `request-approval --task ID`.
 - **Workspace gộp nhiều repo.** Lời duyệt tới mọi repo chat đã chạm trong workspace.
 - **Task không đổi sản phẩm.** Khi task không có file nào của riêng nó (ví dụ test tạm
   đã hoàn tác), `evidence` nhận file sẵn có, kể cả file bị Git bỏ qua và
