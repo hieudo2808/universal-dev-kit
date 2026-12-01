@@ -3,28 +3,33 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from udk import hooks
 
 
 class HookTests(unittest.TestCase):
+    """Pre-tool decisions for edit tools, with the task state injected."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="UDK hooks ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
         self.state = {"phase": "approved", "task": "fixture", "needs_verification": True, "spec": "doc.yaml"}
 
     def assert_decision(self, host, payload, expected, **state):
-        response = hooks._pre_tool_use(host, self.root, payload, {**self.state, **state})
+        with patch.object(hooks, "_state", return_value={**self.state, **state}):
+            response = hooks._pre_tool_use(host, self.root, {"cwd": str(self.root), **payload})
         decision = response.get("decision") or response.get("hookSpecificOutput", {}).get("permissionDecision", "allow")
         # Antigravity answers "ask" for calls UDK does not block, deferring to the user's own permissions.
         self.assertEqual("allow" if decision == "ask" else decision, expected)
 
     def test_codex_patch_reports_all_paths_including_moves_and_crlf(self):
         for newline in ("\n", "\r\n"):
-            patch = newline.join(("*** Begin Patch", "*** Update File: ordinary.txt",
-                                  "*** Move to: .claude/settings.json", "*** End Patch"))
-            self.assert_decision("codex", {"tool_input": {"command": patch}}, "deny")
+            patch_text = newline.join(("*** Begin Patch", "*** Update File: ordinary.txt",
+                                       "*** Move to: .claude/settings.json", "*** End Patch"))
+            self.assert_decision("codex", {"tool_input": {"command": patch_text}}, "deny")
         self.assert_decision("codex", {"tool_input": {"patch": "*** Add File: ordinary.txt\n"}}, "allow")
         self.assert_decision("codex", {"tool_input": {"file_path": ".claude/settings.json"}}, "deny")
 
@@ -65,22 +70,25 @@ class HookTests(unittest.TestCase):
             self.assert_decision("claude", change(".git/universal-dev-kit/evidence/report.md"), "allow", kind=kind)
 
     def test_modern_antigravity_stop_nudges_each_turn_once(self):
-        payload = {"fullyIdle": True, "terminationReason": "NO_TOOL_CALL", "continuationActive": False}
-        for _ in range(2):
-            self.assertEqual(hooks._stop("antigravity", self.root, payload, self.state)["decision"], "continue")
-            active = {**payload, "continuationActive": True}
-            self.assertEqual(hooks._stop("antigravity", self.root, active, self.state)["decision"], "allow")
-        for changed in ({"fullyIdle": False}, {"terminationReason": "abort"}):
-            self.assertEqual(hooks._stop("antigravity", self.root, {**payload, **changed}, self.state)["decision"], "allow")
+        payload = {"cwd": str(self.root), "fullyIdle": True, "terminationReason": "NO_TOOL_CALL",
+                   "continuationActive": False}
+        with patch.object(hooks, "status", return_value=self.state):
+            for _ in range(2):
+                self.assertEqual(hooks._stop("antigravity", self.root, payload)["decision"], "continue")
+                active = {**payload, "continuationActive": True}
+                self.assertEqual(hooks._stop("antigravity", self.root, active)["decision"], "allow")
+            for changed in ({"fullyIdle": False}, {"terminationReason": "abort"}):
+                self.assertEqual(hooks._stop("antigravity", self.root, {**payload, **changed})["decision"], "allow")
 
-    def test_antigravity_legacy_stop_is_bounded_when_flag_absent(self):
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
-        payload = {"fullyIdle": True, "terminationReason": "model_stop", "conversationId": "fixture"}
-        for decision in ("continue", "allow"):
-            self.assertEqual(hooks._stop("antigravity", self.root, payload, self.state)["decision"], decision)
+    def test_antigravity_stop_without_continuation_flag_reminds_once(self):
+        payload = {"cwd": str(self.root), "fullyIdle": True, "terminationReason": "model_stop",
+                   "conversationId": "fixture"}
+        with patch.object(hooks, "status", return_value=self.state):
+            for decision in ("continue", "allow"):
+                self.assertEqual(hooks._stop("antigravity", self.root, payload)["decision"], decision)
 
     def test_native_prompt_outputs_only_advisory_context(self):
-        payload = {"prompt": "unique prompt", "invocationNum": 0}
+        payload = {"cwd": str(self.root), "prompt": "unique prompt", "invocationNum": 0}
         for host in ("codex", "claude"):
             reply = hooks.handle(host, "prompt", self.root, payload)["hookSpecificOutput"]
             self.assertEqual(reply["hookEventName"], "UserPromptSubmit")
@@ -88,8 +96,8 @@ class HookTests(unittest.TestCase):
             self.assertNotIn(payload["prompt"], reply["additionalContext"])
         reply = hooks.handle("antigravity", "prompt", self.root, payload)
         self.assertIn("devkit.py status", reply["injectSteps"][0]["ephemeralMessage"])
-        self.assertEqual(hooks.handle("antigravity", "prompt", self.root, {"invocationNum": 1}), {})
-        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(hooks.handle("antigravity", "prompt", self.root, {**payload, "invocationNum": 1}), {})
+        self.assertEqual([item.name for item in self.root.iterdir()], [".git"])
 
 
 if __name__ == "__main__":

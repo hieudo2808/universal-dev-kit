@@ -36,14 +36,14 @@ EVENTS = {
         "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
         "PreToolUse": ("Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell", "pre-tool-use"),
-        "PostToolUse": ("Bash|PowerShell", "post-tool-use"),
+        "PostToolBatch": (None, "step"),  # Once per batch of tool calls, before the next model call.
         "Stop": (None, "stop"),
     },
     "codex": {
         "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
         "PreToolUse": (f"apply_patch|Edit|Write|{CODEX_SHELL}", "pre-tool-use"),
-        "PostToolUse": (CODEX_SHELL, "post-tool-use"),
+        "PostToolUse": (None, "step"),  # Every tool; Codex has no per-batch hook that reaches the model.
         "Stop": (None, "stop"),
     },
 }
@@ -107,8 +107,9 @@ def _hooks(document: dict, kit: Path, host: str, remove: bool) -> dict:
     groups = document.setdefault("hooks", {})
     if not isinstance(groups, dict):
         raise UserLevelError("Unsupported hooks section.")
-    for event, (matcher, name) in EVENTS[host].items():
-        entries = groups.get(event, [])
+    # Drop this kit's entries from every event first, so events UDK no longer uses are cleaned too.
+    for event in list(groups):
+        entries = groups[event]
         if not isinstance(entries, list):
             raise UserLevelError(f"Unsupported {event} section.")
         kept = []
@@ -121,6 +122,12 @@ def _hooks(document: dict, kit: Path, host: str, remove: bool) -> dict:
                     continue
                 entry = {**entry, "hooks": handlers}
             kept.append(entry)
+        if kept:
+            groups[event] = kept
+        else:
+            del groups[event]
+    for event, (matcher, name) in EVENTS[host].items():
+        kept = groups.get(event, [])
         if not remove:
             handler = {"type": "command", "command": _command(kit, host, name), "timeout": 60}
             if host == "codex":

@@ -210,33 +210,110 @@ class FastTrackTests(Repository):
             workflow.verify(self.root, log_output=io.StringIO())
 
 
-class ShellGateTests(unittest.TestCase):
-    def verdict(self, command, phase="clarify", kind="feature"):
-        return hooks.shell_verdict(command, phase, kind)[0]
+class StepCheckTests(Repository):
+    """Shell commands are not guessed. Their effect on the worktree is checked after each step."""
 
-    def test_writes_blocked_before_approval(self):
-        for command in ("echo x > app.txt", "cat >> notes.md <<EOF", "sed -i 's/a/b/' f", "rm -rf src",
-                        "Set-Content -Path a.txt -Value 1", "python -c \"open('a','w').write('x')\"",
-                        "git checkout -- src/app.py", "npm install left-pad", "tee out.txt",
-                        "git status && echo hi > f.txt"):
-            self.assertEqual(self.verdict(command), "deny", command)
-            self.assertEqual(self.verdict(command, phase="idle"), "deny", command)
+    def run_hook(self, event, host="claude", **extra):
+        payload = {"cwd": str(self.root), "session_id": "s", **extra}
+        if host == "antigravity":
+            payload = {"workspacePaths": [str(self.root)], "conversationId": "s", **extra}
+        return hooks.handle(host, event, hooks.repository(self.root), payload)
 
-    def test_reads_tests_and_cli_allowed(self):
-        for command in ("git status", "pytest -q 2>&1 | tail", "ls -la > /dev/null", "npm run test",
-                        'python "/kit/devkit.py" start t --fast-track --risk low', "git switch -c udk/t",
-                        "grep -n 'a > b' file", 'git commit -m "x > y"', "dotnet build 2>&1"):
-            self.assertEqual(self.verdict(command), "allow", command)
+    def shell(self, command, host="claude"):
+        if host == "antigravity":
+            return self.run_hook("pre-tool-use", host, toolCall={"name": "run_command", "args": {"CommandLine": command}})
+        return self.run_hook("pre-tool-use", host, tool_name="Bash", tool_input={"command": command})
 
-    def test_writes_allowed_after_approval_but_not_in_read_only_tasks(self):
-        self.assertEqual(self.verdict("echo x > app.txt", phase="approved"), "allow")
-        self.assertEqual(self.verdict("echo x > app.txt", phase="approved", kind="research"), "deny")
+    @staticmethod
+    def context(reply):
+        if "injectSteps" in reply:
+            return reply["injectSteps"][0]["ephemeralMessage"]
+        return reply.get("hookSpecificOutput", {}).get("additionalContext", "")
 
-    def test_internals_always_flagged(self):
+    def test_internal_commands_are_denied_in_every_phase(self):
         for command in ("python -c \"from udk import workflow\"", "cat .git/universal-dev-kit/state.json",
                         "echo {} | python devkit.py hook --host claude --event prompt",
-                        "type %USERPROFILE%\\.universal-dev-kit\\secret"):
-            self.assertEqual(self.verdict(command, phase="approved"), "tamper", command)
+                        "type %USERPROFILE%\\.universal-dev-kit\\secret",
+                        "Get-Content .git/universal-dev-kit/turns/x.json"):
+            reply = self.shell(command)
+            self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny", command)
+
+    def test_shell_write_is_reported_after_the_step_and_at_stop(self):
+        self.run_hook("prompt", prompt="sửa giúp mình")
+        self.assertEqual(self.shell("echo changed > app.txt"), {})  # Not guessed before it runs.
+        (self.root / "app.txt").write_text("changed\n", encoding="utf-8")
+        first = self.run_hook("step")
+        self.assertEqual(first["hookSpecificOutput"]["hookEventName"], "PostToolBatch")
+        self.assertIn("app.txt", self.context(first))
+        self.assertEqual(self.run_hook("step"), {})  # Reported once per change.
+        stop = self.run_hook("stop")
+        self.assertEqual(stop["decision"], "block")
+        self.assertIn("app.txt", stop["reason"])
+        self.assertEqual(self.run_hook("stop"), {})  # Same set: the agent already answered it.
+
+    def test_commit_in_the_same_command_is_still_seen(self):
+        self.run_hook("prompt", prompt="hi")
+        (self.root / "app.txt").write_text("sneaky\n", encoding="utf-8")
+        commit(self.root, "sneaky")
+        self.assertIn("app.txt", self.context(self.run_hook("step")))
+
+    def test_approved_task_and_workflow_files_are_not_reported(self):
+        self.run_hook("prompt", prompt="hi")
+        (self.root / "openspec").mkdir()
+        (self.root / "openspec" / "notes.md").write_text("draft\n", encoding="utf-8")
+        self.assertEqual(self.run_hook("step"), {})
+        self.change()
+        workflow.request_approval(self.root, "task")
+        workflow.grant_from_prompt(self.root, "duyệt", "claude", "s")
+        self.run_hook("prompt", prompt="tiếp")
+        (self.root / "app.txt").write_text("approved change\n", encoding="utf-8")
+        self.assertEqual(self.run_hook("step"), {})
+
+    def test_codex_and_antigravity_report_on_their_own_events(self):
+        self.run_hook("prompt", "codex", prompt="hi")
+        (self.root / "new.txt").write_text("x\n", encoding="utf-8")
+        reply = self.run_hook("step", "codex", tool_name="Bash", tool_input={"command": "python make.py"})
+        self.assertEqual(reply["hookSpecificOutput"]["hookEventName"], "PostToolUse")
+        self.assertIn("new.txt", self.context(reply))
+        self.run_hook("prompt", "antigravity", invocationNum=0, lastUserInput="hi")
+        (self.root / "other.txt").write_text("x\n", encoding="utf-8")
+        reply = self.run_hook("prompt", "antigravity", invocationNum=1)
+        self.assertIn("other.txt", self.context(reply))
+
+    def test_real_antigravity_commands_in_a_grouped_workspace(self):
+        workspace = self.root.parent / "workspace"
+        repo = workspace / "project"
+        repo.mkdir(parents=True)
+        git(repo, "init", "-q")
+        (repo / "app.txt").write_text("one\n", encoding="utf-8")
+        commit(repo)
+        fixture = json.loads((KIT / "tests/fixtures/antigravity_run_command.json").read_text(encoding="utf-8"))
+        base = {"workspacePaths": [str(workspace)], "conversationId": "s"}
+        hooks.handle("antigravity", "prompt", None, {**base, "invocationNum": 0, "lastUserInput": "hi"})
+        for template in fixture:
+            command = template.replace("{repo}", str(repo)).replace("{workspace}", str(workspace))
+            reply = hooks.handle("antigravity", "pre-tool-use", None,
+                                 {**base, "toolCall": {"name": "run_command", "args": {"CommandLine": command}}})
+            # One real command piped a payload into the hook entry point to time it; that can forge approval.
+            expected = "deny" if "devkit.py\" hook" in command else "ask"
+            self.assertEqual(reply["decision"], expected, command)
+        self.assertEqual(hooks.handle("antigravity", "prompt", None, {**base, "invocationNum": 1}), {})
+        # The same style of command, writing through git -C and an absolute path.
+        (repo / "app.txt").write_text("two\n", encoding="utf-8")
+        reply = hooks.handle("antigravity", "prompt", None, {**base, "invocationNum": 2})
+        self.assertIn("app.txt", reply["injectSteps"][0]["ephemeralMessage"])
+
+    def test_folder_without_git_is_watched_too(self):
+        folder = self.root.parent / "plain"
+        folder.mkdir()
+        (folder / "notes.txt").write_text("draft\n", encoding="utf-8")
+        payload = {"cwd": str(folder), "session_id": "s"}
+        hooks.handle("claude", "prompt", None, {**payload, "prompt": "hi"})
+        (folder / "notes.txt").write_text("changed\n", encoding="utf-8")
+        (folder / "extra.txt").write_text("x\n", encoding="utf-8")
+        text = hooks.handle("claude", "step", None, payload)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("notes.txt", text)
+        self.assertIn("extra.txt", text)
 
 
 class VerifyCommitTests(Repository):
@@ -267,10 +344,11 @@ class AntigravityTests(Repository):
     def shell(self, command):
         return self.payload(toolCall={"name": "run_command", "args": {"CommandLine": command}})
 
-    def test_shell_gate_and_no_auto_allow(self):
+    def test_shell_is_not_guessed_and_never_auto_allowed(self):
         root = hooks.repository(self.root)
+        # Writes are caught by the step check, so shell commands are not guessed; nothing is auto-allowed.
         self.assertEqual(hooks.handle("antigravity", "pre-tool-use", root, self.shell("echo x > app.txt"))["decision"],
-                         "deny")
+                         "ask")
         self.assertEqual(hooks.handle("antigravity", "pre-tool-use", root, self.shell("git status"))["decision"], "ask")
         self.assertEqual(hooks.handle("antigravity", "pre-tool-use", None, self.shell("echo x > a"))["decision"], "ask")
         tamper = self.shell("python -c \"import udk\"")
@@ -322,8 +400,7 @@ class SessionTests(Repository):
         self.owned_by_a()
         spec = "openspec/changes/task/proposal.md"
         self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit(spec, "A")), {})
-        for payload in (self.edit(spec, "B"), self.shell("python devkit.py request-approval task", "B"),
-                        self.shell("echo x > app.txt", "B")):
+        for payload in (self.edit(spec, "B"), self.shell("python devkit.py request-approval task", "B")):
             reply = hooks.handle("claude", "pre-tool-use", self.root, payload)
             self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
             self.assertIn("another chat", reply["hookSpecificOutput"]["permissionDecisionReason"])
@@ -451,7 +528,6 @@ class NoGitTests(unittest.TestCase):
         folder.mkdir()
         (folder / "notes.txt").write_text("draft\n", encoding="utf-8")
         self.assertEqual(self.decision(self.edit(folder, folder / "notes.txt")), "deny")
-        self.assertEqual(self.decision(self.shell(folder, "echo x > notes.txt")), "deny")
         self.assertEqual(self.decision(self.shell(folder, "dir")), "allow")
         self.assertEqual(self.decision(self.edit(folder, self.base / "elsewhere.txt")), "allow")
         reply = hooks.handle("claude", "prompt", None, {"cwd": str(folder), "prompt": "hi"})
@@ -479,7 +555,7 @@ class NoGitTests(unittest.TestCase):
             bootstrap.initialize(self.base / "group")
         self.assertFalse((self.base / "group" / ".git").exists())
 
-    def test_workspace_that_groups_repositories_routes_by_file_and_cd(self):
+    def test_workspace_that_groups_repositories_routes_by_file(self):
         group = self.base / "group"
         child = group / "project"
         child.mkdir(parents=True)
@@ -488,7 +564,6 @@ class NoGitTests(unittest.TestCase):
         commit(child)
         self.assertEqual(self.decision(self.edit(group, child / "app.txt")), "deny")
         self.assertEqual(self.decision(self.edit(group, group / "notes.md")), "allow")
-        self.assertEqual(self.decision(self.shell(group, 'cd "project"; echo x > app.txt')), "deny")
         self.assertEqual(self.decision(self.shell(group, "cd project && git status")), "allow")
         hooks.handle("claude", "prompt", None, {"cwd": str(group), "session_id": "s", "prompt": "hi"})
         (child / "app.txt").write_text("two\n", encoding="utf-8")
@@ -503,12 +578,9 @@ class NoGitTests(unittest.TestCase):
 
 class HookTests(Repository):
 
-    def test_shell_gate_and_audit(self):
+    def test_tamper_audit(self):
         root = hooks.repository(self.root)
-        payload = {"tool_name": "Bash", "tool_input": {"command": "echo hi > app.txt"}, "cwd": str(self.root)}
-        reply = hooks.handle("claude", "pre-tool-use", root, payload)
-        self.assertEqual(reply["hookSpecificOutput"]["permissionDecision"], "deny")
-        tamper = {"tool_name": "Bash", "tool_input": {"command": "python -c 'import udk'"}}
+        tamper = {"tool_name": "Bash", "tool_input": {"command": "python -c 'import udk'"}, "cwd": str(self.root)}
         hooks.handle("claude", "pre-tool-use", root, tamper)
         self.change()
         self.assertEqual(len(workflow.tamper_events(self.root)), 0)  # Before this task started.
@@ -536,8 +608,10 @@ class HookTests(Repository):
     def test_checks_json_editable_during_task(self):
         self.change()
         state = workflow.status(self.root)
-        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(self.root / ".universal-dev-kit/checks.json")}}
-        self.assertEqual(hooks._pre_tool_use("claude", self.root, payload, state), {})
+        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(self.root / ".universal-dev-kit/checks.json")},
+                   "cwd": str(self.root)}
+        self.assertEqual(state["phase"], "clarify")
+        self.assertEqual(hooks._pre_tool_use("claude", self.root, payload), {})
 
 
 class PolicyTests(Repository):

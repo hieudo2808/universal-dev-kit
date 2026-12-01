@@ -42,15 +42,18 @@ planned after the repository is published.
 
 ## Hook latency (Windows, this machine)
 
-Measured per `PreToolUse` call on a 200-file repository with no active task. Starting a bare
-Python process takes about 0.13 s here.
+Measured on a 300-file repository with no active task. A bare Python process starts in
+about 0.04 s; one `git status` takes about 0.055 s.
 
-| Event | Before | After |
+| Event | When | Time |
 |---|---|---|
-| `PreToolUse` | 0.86 s | about 0.43 s |
-| `UserPromptSubmit` and `Stop` (once per turn, run `git status`) | n/a | about 0.65 s |
+| `PreToolUse` | before each edit or shell call | about 0.22–0.30 s (was 0.86 s, then 0.38 s) |
+| step check | after each tool batch (Claude), tool (Codex), model call (Antigravity) | about 0.39 s |
+| `Stop` | once per turn | about 0.39 s |
 
-The hook path skips argparse and the rest of the CLI.
+`PreToolUse` runs no Git process: it finds the repository and its state by reading `.git`
+directly, and reads the task phase without checking verification freshness. Bytecode
+caching made no consistent difference here.
 
 ## Checklist per app
 

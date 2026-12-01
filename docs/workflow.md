@@ -154,17 +154,23 @@ không sửa file trong repo, không chạy lệnh đổi task (`request-approva
 `complete`…) và lời duyệt của nó không được tính. `takeover ID` xin xác nhận trong
 chat mới rồi gỡ gắn kết; lệnh `devkit.py` kế tiếp của chat đó nhận task.
 
-## Kiểm tra cuối lượt
+## Kiểm tra sau mỗi bước
 
-Mỗi tin nhắn của người dùng lưu danh sách file đang thay đổi (kích thước và thời
-điểm sửa) vào `.git/universal-dev-kit/turns/`. Khi agent dừng, hook so lại. File đổi
-trong lượt mà pha hiện tại không cho phép (chưa có task, hoặc ngoài spec khi đang
-Clarify) chặn lần dừng đó một lần, kèm danh sách file. Chốt này không phụ thuộc tên
-công cụ nên bắt được cả thay đổi qua MCP hay công cụ mới.
+Mỗi tin nhắn của người dùng lưu mốc của lượt: HEAD và danh sách file đang thay đổi
+(kích thước, thời điểm sửa) của từng repo trong workspace, vào
+`.git/universal-dev-kit/turns/`. Thư mục chưa có Git được chụp bằng cách quét file.
+Sau mỗi lượt gọi công cụ, hook so lại với mốc. File đổi (kể cả qua commit) mà pha
+hiện tại không cho phép được báo ngay cho agent một lần, kèm danh sách. Khi agent
+dừng, nếu vẫn còn thay đổi như vậy, lần dừng đó bị chặn một lần.
+
+Các file quy trình (`openspec/`, `fast-track/`, `.universal-dev-kit/checks.json`)
+không bị báo. Cách này không cần biết công cụ hay lệnh nào gây ra thay đổi, nên
+UDK không còn đoán cú pháp lệnh shell; trước khi chạy, lệnh shell chỉ bị chặn khi
+chạm vào nội bộ UDK.
 
 State bị sửa tay mất chữ ký và quay về Clarify. Chữ ký không ngăn được một
-tiến trình chạy code tuỳ ý với quyền người dùng; hook shell và audit log
-chặn và ghi lại các cách thông thường.
+tiến trình chạy code tuỳ ý với quyền người dùng; kiểm tra sau mỗi bước và
+audit log phát hiện và ghi lại các thay đổi.
 
 ## Fast Track tự duyệt
 

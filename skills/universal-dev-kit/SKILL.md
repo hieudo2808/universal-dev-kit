@@ -82,9 +82,10 @@ spec, plan, or checks after approval needs a new approval.
 
 A task belongs to the chat that drives it. If the hook says the task belongs to another
 chat, tell the user and ask whether to wait or move it here with `udk takeover ID`, which
-asks them to confirm in this chat. At the end of each turn the hook also checks
-`git status`: files changed without an approved task block the stop until you undo them,
-start a task, or explain that the user changed them.
+asks them to confirm in this chat. After every step the hook compares the worktree
+(including commits) with the start of the turn and tells you about files changed
+without an approved task, however they were changed. Undo those changes, start a
+task, or explain that the user changed them; the stop is blocked once if they remain.
 
 ## 5. Implement
 

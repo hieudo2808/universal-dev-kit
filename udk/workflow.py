@@ -15,7 +15,7 @@ import time
 import sys
 from uuid import uuid4
 
-from . import consent, policy
+from . import bootstrap, consent, policy
 
 
 CHECKS = policy.CHECKS
@@ -48,8 +48,11 @@ def root_from(path: Path) -> Path:
 
 
 def _state_path(root: Path) -> Path:
-    path = _git(root, "rev-parse", "--git-path", STATE).rstrip(b"\r\n")
-    return root.resolve() / os.fsdecode(path)
+    # The state is per worktree, so it lives in the worktree's own Git directory.
+    try:
+        return bootstrap.git_dir(root.resolve()) / STATE
+    except bootstrap.BootstrapError as error:
+        raise WorkflowError(str(error)) from error
 
 
 def _read_state(path: Path) -> dict | None:
@@ -346,9 +349,24 @@ def tamper_events(root: Path) -> list[dict]:
     return events
 
 
-def status(root: Path) -> dict:
-    """Describe the task using the current spec and worktree, without writing state."""
-    return _describe(root, _read_state(_state_path(root)))
+def status(root: Path, *, light: bool = False) -> dict:
+    """Describe the task using the current spec and worktree, without writing state.
+
+    ``light`` answers the phase without running Git to check verification freshness: an approved
+    task with a completion record is reported as done, otherwise as approved. Hooks that run before
+    every tool call use it; anything that decides on verification uses the full form.
+    """
+    state = _read_state(_state_path(root))
+    if not light or state is None:
+        return _describe(root, state)
+    spec = _spec_path(root, state["spec"])
+    actual = _digest(spec, state, _config(root))
+    settings = policy.dimensions(state)
+    phase = "clarify"
+    if actual is not None and actual == state.get("approved") and consent.valid(state.get("approval"), digest=actual):
+        phase = "done" if isinstance(state.get("complete"), dict) else "approved"
+    return {**settings, "phase": phase, "task": state["task"], "spec": state["spec"],
+            "session": state.get("session"), "pending_request": _public_pending(state)}
 
 
 def validate(root: Path) -> dict:

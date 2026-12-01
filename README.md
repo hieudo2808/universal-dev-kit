@@ -87,23 +87,32 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
 
 ## Mức bảo vệ thực tế
 
-- Edit/Write và lệnh shell (Bash/PowerShell) đều qua hook `PreToolUse`. Trước khi
-  được duyệt, các mẫu ghi file phổ biến qua shell (`>`, `tee`, `sed -i`,
-  `Set-Content`, `rm`, `git checkout --`, `npm install`, `python -c open(...)`…)
-  bị chặn; lệnh đọc, test, build và CLI của UDK vẫn chạy.
+UDK có hai lớp:
+
+- **Chặn trước, chỉ ở chỗ chắc chắn.** Công cụ sửa file (Edit, Write, `apply_patch`,
+  `write_to_file`…) báo rõ đường dẫn, nên bị chặn trước theo repo chứa file khi chưa
+  có task được duyệt. Lệnh shell không bị đoán xem sẽ ghi gì.
+- **Phát hiện sau mỗi bước.** Sau mỗi lượt gọi công cụ (Claude `PostToolBatch`,
+  Codex `PostToolUse`, Antigravity `PreInvocation` từ lần gọi model thứ hai), hook so
+  `git status` (kể cả HEAD, để thấy commit) của mọi repo trong workspace với lúc bạn
+  gửi tin nhắn. File đổi mà không có task được duyệt được báo ngay cho agent kèm danh
+  sách, dù thay đổi đến từ lệnh shell, `git -C`, đường dẫn tuyệt đối, script, MCP
+  hay công cụ mới. Thư mục chưa có Git được so bằng cách quét file. Khi agent dừng,
+  hook `Stop` chặn một lần nếu vẫn còn thay đổi chưa được giải thích.
+
+Ngoài ra:
+
 - Lệnh chạm vào nội bộ UDK (state, khoá, audit log, `devkit.py hook`, `import udk`)
   luôn bị chặn và ghi vào `.git/universal-dev-kit/audit.jsonl`. Có ghi nhận như vậy
   trong task thì `complete` đòi bạn xác nhận trong chat.
 - State bị sửa tay sẽ mất chữ ký và quay về pha chờ duyệt.
-- Cuối mỗi lượt, hook `Stop` so `git status` với lúc bạn gửi tin nhắn. File đổi
-  trong lượt mà không có task được duyệt (lọt qua công cụ hook không gác được) sẽ
-  chặn agent dừng cho tới khi nó hoàn tác, mở task hoặc báo rằng bạn tự sửa.
 - Trên Antigravity, thao tác UDK không chặn hiện trả `ask`. Tài liệu đi kèm bản
   1.107 ghi `allow` là tự cho phép, còn tài liệu trên mạng ghi `allow` là nhường
   cho chính sách mặc định. Sẽ chốt sau khi ghi payload thật trên máy.
 - **UDK là rào chắn quy trình, không phải sandbox.** Nó chống agent hấp tấp, quên
   quy trình hoặc hiểu nhầm câu nói của bạn. Một tiến trình cố tình chạy code tuỳ ý
-  với quyền của bạn vẫn đọc được khoá và lách được mẫu chặn shell. Muốn chặn
+  với quyền của bạn vẫn đọc được khoá. Lớp phát hiện chỉ thấy thay đổi sau khi
+  nó xảy ra, không thấy file nằm trong `.gitignore` hay ngoài workspace. Muốn chặn
   tuyệt đối cần sandbox hoặc quyền của host.
 
 ## Tìm skill

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import hooks
 
-EVENTS = ("session-start", "prompt", "pre-tool-use", "post-tool-use", "stop")
+EVENTS = ("session-start", "prompt", "pre-tool-use", "step", "post-tool-use", "stop")
 
 
 def _options(argv: list[str]) -> dict:

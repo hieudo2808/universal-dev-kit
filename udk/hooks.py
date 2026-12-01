@@ -28,6 +28,8 @@ PROTECTED = (
     ".universal-dev-kit/disabled",
     ".git",
 )
+# Workflow files UDK itself writes (specs, archives, the proposed checks). Never product changes.
+WORKFLOW_FILES = ("openspec/", "fast-track/", ".universal-dev-kit/checks.json")
 SHELL_TOOLS = {
     "claude": {"Bash", "PowerShell"},
     "codex": {"Bash", "shell", "exec_command", "local_shell", "unified_exec", "shell_command"},
@@ -42,38 +44,22 @@ DEVKIT_COMMAND = re.compile(r"devkit\.py[\"']?\s+([a-z][a-z-]*)")
 # Commands that change the task. Another chat may still read status, validate, or ask for a takeover.
 OWNER_COMMANDS = {"approve", "request-approval", "self-approve", "baseline", "verify", "evidence",
                   "complete", "archive", "cancel"}
-MAX_TRACKED_CHANGES = 5000
-# A shell command that starts by changing folder: cd "D:\x"; ... / Set-Location x / pushd x.
-LEADING_CD = re.compile(r"""^\s*(?:cd|chdir|pushd|Set-Location|sl)\s+(?:/d\s+)?(?:-LiteralPath\s+|-Path\s+)?"""
-                        r"""(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))""", re.IGNORECASE)
 # Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
 INTERNAL = re.compile(
-    r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm)|\.universal-dev-kit[/\\]+secret|"
+    r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm|turns)|\.universal-dev-kit[/\\]+secret|"
     r"\bUDK_HOME\b|\bfrom\s+udk\b|\bimport\s+udk\b|\budk[./\\](?:workflow|consent|hooks|bootstrap)\b|"
     r"grant_from_prompt|devkit\.py[\"']?\s+hook\b|runpy|importlib",
     re.IGNORECASE,
 )
-SEGMENT = re.compile(r"&&|\|\||;|\||\n")
-QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
-REDIRECT = re.compile(r"(?<![0-9&<>=-])>{1,2}\|?(?!&)\s*(?!/dev/null\b|\$null\b|nul\b|NUL\b)\S")
-WRITERS = re.compile(
-    r"^\s*(?:sudo\s+)?(?:rm|mv|cp|touch|truncate|dd|install|ln|rmdir|mkdir|chmod|chown|tee|patch|unzip|tar)\b|"
-    r"\b(?:sed|perl)\b[^\n]*\s-[a-zA-Z]*i|\btee\b|"
-    r"\b(?:Set-Content|Add-Content|Out-File|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|Clear-Content|"
-    r"Expand-Archive|WriteAllText|WriteAllBytes)\b|"
-    r"\bgit\s+(?:apply|am|restore|clean|reset\s+--hard|checkout\s+(?:\S+\s+)?--\s|stash\s+(?:pop|apply)|"
-    r"cherry-pick|merge|rebase|revert|mv|rm|update-index)\b|"
-    r"\b(?:npm|pnpm|yarn|bun)\s+(?:install|i|add|remove|uninstall|update|upgrade|up)\b|"
-    r"\b(?:del|erase|copy|move|ren|rename|xcopy|robocopy)\s",
-    re.IGNORECASE,
-)
-INLINE = re.compile(r"\b(?:python3?|py|node|deno|bun|ruby|perl|php|pwsh|powershell)\b[^\n]*\s(?:-c|-e|-r|--eval|-Command)\s",
-                    re.IGNORECASE)
-INLINE_WRITE = re.compile(r"open\s*\(|write|unlink|remove|rename|rmtree|shutil|copyfile|mkdir|\.touch\(|"
-                          r"fs\.|Set-Content|Out-File", re.IGNORECASE)
+MAX_TRACKED = 5000
+SHOWN = 10
+
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _context(payload: dict, fallback: Path) -> Path:
+    """The workspace the chat runs in."""
     payload = _object(payload)
     cwd = payload.get("cwd")
     if isinstance(cwd, str) and cwd:
@@ -86,10 +72,6 @@ def _context(payload: dict, fallback: Path) -> Path:
     return fallback
 
 
-def _object(value: object) -> dict:
-    return value if isinstance(value, dict) else {}
-
-
 def session_of(payload: dict) -> str | None:
     for field in SESSION_FIELDS:
         value = payload.get(field)
@@ -98,123 +80,8 @@ def session_of(payload: dict) -> str | None:
     return None
 
 
-def _cd_target(command: str, base: Path) -> Path | None:
-    match = LEADING_CD.match(command)
-    if not match:
-        return None
-    folder = Path(next(group for group in match.groups() if group))
-    return folder if folder.is_absolute() else base / folder
-
-
-def _target(host: str, payload: dict, workspace: Path) -> Path | None:
-    """Where this tool call acts: the edited file, or the folder a shell command changes to."""
-    command = _shell_command(host, payload)
-    if command is not None:
-        return _cd_target(command, workspace)
-    paths = _paths(host, payload, workspace)
-    return paths[0] if paths else None
-
-
-def _no_git_reason(workspace: Path) -> str:
-    return (f"{workspace} has no Git repository yet. Start a task from this folder with {cli()} start ...: it "
-            "creates a local repository with a snapshot of the current files (no remote, nothing is pushed). "
-            "Answer directly if no change is needed.")
-
-
-def _outside_repository(host: str, payload: dict, place: Path | None) -> dict:
-    """A tool call that touches no Git repository. Gate it only inside a workspace that can get one."""
-    workspace = _context(payload, Path.cwd()).resolve()
-    if bootstrap.find_repository(workspace) or bootstrap.initialize_blocker(workspace):
-        return _no_objection(host)
-    command = _shell_command(host, payload)
-    if command is not None:
-        if place is not None and not place.resolve().is_relative_to(workspace):
-            return _no_objection(host)
-        decision, _ = shell_verdict(command, "idle", None)
-        return _deny(host, _no_git_reason(workspace)) if decision != "allow" else _no_objection(host)
-    if place is None:
-        return _deny(host, "The edit hook could not determine its destination. Use an edit tool that reports the target file.")
-    if place.resolve().is_relative_to(workspace):
-        return _deny(host, _no_git_reason(workspace))
-    return _no_objection(host)
-
-
-def _child_repositories(payload: dict) -> list[Path]:
-    workspace = _context(payload, Path.cwd())
-    roots = []
-    for child in bootstrap.child_repositories(workspace):
-        root = repository(child)
-        if root is not None:
-            roots.append(root)
-    return roots
-
-
-def _foreign(state: dict, session: str | None) -> bool:
-    """The active task belongs to another chat in this worktree."""
-    owner = state.get("session")
-    return bool(owner and session and owner != session and state.get("phase") not in ("idle", "done"))
-
-
-def _foreign_reason(state: dict) -> str:
-    return (f"Task {state.get('task')} in this repository belongs to another chat. Tell the user, and ask "
-            f"whether to wait for that chat or move the task here with {cli()} takeover {state.get('task')}.")
-
-
 def cli() -> str:
-    script = KIT / "devkit.py"
-    return f'python "{script.as_posix()}"'
-
-
-def _paths(host: str, payload: dict, fallback: Path) -> list[Path]:
-    cwd = _context(payload, fallback)
-    if host == "codex":
-        details = _object(payload.get("tool_input"))
-        patches = [details[key] for key in ("command", "patch") if key in details]
-        if any(not isinstance(patch, str) for patch in patches):
-            return []
-        names = [name for patch in patches for name in CODEX_PATH.findall(patch.replace("\r\n", "\n"))]
-        if "file_path" in details:
-            names.append(details["file_path"])
-    elif host == "claude":
-        details = _object(payload.get("tool_input"))
-        names = [details[key] for key in ("file_path", "notebook_path") if key in details]
-    else:
-        details = _object(_object(payload.get("toolCall")).get("args"))
-        names = [details[key] for key in ("TargetFile", "Path") if key in details]
-    if any(not isinstance(name, str) or not name.strip() or "\0" in name for name in names):
-        return []
-    try:
-        base = fallback / cwd
-        return [(base / name).resolve() for name in names]
-    except (OSError, ValueError, RuntimeError):
-        return []
-
-
-def _deny(host: str, reason: str) -> dict:
-    if host == "antigravity":
-        return {"decision": "deny", "reason": reason}
-    return {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }
-    }
-
-
-def _allow(host: str) -> dict:
-    """Let a Stop or another non-gating event proceed."""
-    return {"decision": "allow"} if host == "antigravity" else {}
-
-
-def _no_objection(host: str) -> dict:
-    """A tool call UDK does not block. Leave the decision to the host's own permission settings.
-
-    Antigravity's docs disagree on "allow": the docs bundled with IDE 1.107 say it auto-allows the
-    call, the online docs say it defers to the default policy and add "auto_approve" for that.
-    Until real payloads settle it, UDK answers "ask", which follows the user's "Always Allow" choices.
-    """
-    return {"decision": "ask"} if host == "antigravity" else {}
+    return f'python "{(KIT / "devkit.py").as_posix()}"'
 
 
 def _tool_name(host: str, payload: dict) -> object:
@@ -241,252 +108,439 @@ def _shell_command(host: str, payload: dict) -> str | None:
     return command
 
 
-def shell_verdict(command: str, phase: str, kind: str | None) -> tuple[str, str | None]:
-    """Return (decision, reason). Decisions: allow, deny, tamper."""
-    if INTERNAL.search(command):
-        return "tamper", ("This command touches Universal Dev Kit internals (state, signatures, key, audit "
-                          "log, or hook entry points). Use the documented devkit.py commands instead.")
-    writing = phase in ("approved", "verified") and kind not in ("research", "review")
-    if writing:
-        return "allow", None
-    for segment in SEGMENT.split(command):
-        if not segment.strip():
-            continue
-        if re.search(r"devkit\.py[\"']?\s+(?!hook\b)[a-z]", segment):
-            continue
-        bare = QUOTED.sub("''", segment)
-        inline = INLINE.search(segment) and INLINE_WRITE.search(segment)
-        if REDIRECT.search(bare) or WRITERS.search(bare) or inline:
-            if phase in ("idle", "done"):
-                reason = ("Shell commands cannot change files before a task is approved. Start a task with "
-                          f"{cli()} start ..., or answer directly if no change is needed.")
-            elif phase == "clarify":
-                reason = ("The specification is awaiting approval. Edit only the active spec with the edit "
-                          "tools; shell writes are blocked until the user approves.")
-            else:
-                reason = "This is a read-only task. Write notes to the task evidence location with the edit tools."
-            return "deny", reason
-    return "allow", None
+def _paths(host: str, payload: dict, base: Path) -> list[Path]:
+    """Target files of an edit tool, or [] when the payload does not say."""
+    if host == "codex":
+        details = _object(payload.get("tool_input"))
+        patches = [details[key] for key in ("command", "patch") if key in details]
+        if any(not isinstance(patch, str) for patch in patches):
+            return []
+        names = [name for patch in patches for name in CODEX_PATH.findall(patch.replace("\r\n", "\n"))]
+        if "file_path" in details:
+            names.append(details["file_path"])
+    elif host == "claude":
+        details = _object(payload.get("tool_input"))
+        names = [details[key] for key in ("file_path", "notebook_path") if key in details]
+    else:
+        details = _object(_object(payload.get("toolCall")).get("args"))
+        names = [details[key] for key in ("TargetFile", "Path") if key in details]
+    if any(not isinstance(name, str) or not name.strip() or "\0" in name for name in names):
+        return []
+    try:
+        return [(base / name).resolve() for name in names]
+    except (OSError, ValueError, RuntimeError):
+        return []
+
+
+# ---------------------------------------------------------------------------------------------
+# Replies
+
+
+def _deny(host: str, reason: str) -> dict:
+    if host == "antigravity":
+        return {"decision": "deny", "reason": reason}
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": reason}}
+
+
+def _allow(host: str) -> dict:
+    """Let a Stop or another non-gating event proceed."""
+    return {"decision": "allow"} if host == "antigravity" else {}
+
+
+def _no_objection(host: str) -> dict:
+    """A tool call UDK does not block. Leave the decision to the host's own permission settings.
+
+    Antigravity's docs disagree on "allow": the docs bundled with IDE 1.107 say it auto-allows the
+    call, the online docs say it defers to the default policy and add "auto_approve" for that.
+    Until real payloads settle it, UDK answers "ask", which follows the user's "Always Allow" choices.
+    """
+    return {"decision": "ask"} if host == "antigravity" else {}
+
+
+def _context_reply(host: str, event: str, text: str) -> dict:
+    if host == "antigravity":
+        return {"injectSteps": [{"ephemeralMessage": text}]}
+    name = {"session-start": "SessionStart", "prompt": "UserPromptSubmit",
+            "step": "PostToolBatch" if host == "claude" else "PostToolUse"}[event]
+    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
+
+
+# ---------------------------------------------------------------------------------------------
+# Repositories and workspaces
+
+
+def repository(path: Path) -> Path | None:
+    """The enabled Git working tree that contains ``path``. No Git process is started."""
+    found = bootstrap.find_repository(path)
+    if found is None:
+        return None
+    root = found.resolve()
+    return None if bootstrap.disabled(root) else root
+
+
+def _watched(payload: dict, root: Path | None) -> list[Path]:
+    """Folders whose changes this turn are checked: the workspace repository, the repositories a
+    grouping workspace contains, or a workspace folder that has no Git yet."""
+    if root is not None:
+        return [root]
+    workspace = _context(payload, Path.cwd())
+    children = [child for child in (repository(item) for item in bootstrap.child_repositories(workspace)) if child]
+    if children:
+        return children
+    try:
+        folder = workspace.resolve()
+        return [] if bootstrap.initialize_blocker(folder) else [folder]
+    except OSError:
+        return []
+
+
+def _git_file(root: Path, name: str) -> Path:
+    return bootstrap.git_dir(root) / "universal-dev-kit" / name
 
 
 def _audit(root: Path, entry: dict) -> None:
     try:
-        relative = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "--git-path", "universal-dev-kit/audit.jsonl"],
-            stderr=subprocess.DEVNULL).decode().strip()
-        path = Path(relative) if Path(relative).is_absolute() else root / relative
+        path = _git_file(root, "audit.jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"at": time.time(), **entry}, ensure_ascii=False) + "\n")
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, bootstrap.BootstrapError):
         pass
 
 
-def _outside_protected(path: Path, root: Path) -> bool:
+def _state(place: Path) -> dict:
+    """Task state for a repository; a folder without Git has no task."""
+    if not (place / ".git").exists():
+        return {"phase": "idle"}
+    try:
+        return status(place, light=True)
+    except (WorkflowError, OSError):
+        return {"phase": "idle"}
+
+
+# ---------------------------------------------------------------------------------------------
+# Snapshots of the worktree
+
+
+def _mark(path: Path) -> str:
+    try:
+        info = path.stat()
+        return f"{info.st_size}:{info.st_mtime_ns}"
+    except OSError:
+        return "missing"
+
+
+def _git_snapshot(root: Path) -> dict | None:
+    """HEAD and the changed or untracked files (size and modification time) in one Git call."""
+    try:
+        output = subprocess.run(["git", "-C", str(root), "status", "--porcelain=v2", "-z", "--branch",
+                                 "--no-renames", "--untracked-files=all"], capture_output=True, check=False)
+    except OSError:
+        return None
+    if output.returncode:
+        return None
+    head, files = None, {}
+    for entry in output.stdout.split(b"\0"):
+        if not entry:
+            continue
+        text = os.fsdecode(entry)
+        if text.startswith("# branch.oid "):
+            head = text[len("# branch.oid "):]
+        elif text[:2] in ("1 ", "u ", "? "):
+            name = text[2:] if text[0] == "?" else text.split(" ", 8 if text[0] == "1" else 10)[-1]
+            files[name] = _mark(root / name)
+            if len(files) > MAX_TRACKED:
+                return None
+    return {"mode": "git", "head": head, "files": files}
+
+
+def _folder_snapshot(folder: Path) -> dict | None:
+    """Every file in a folder without Git, skipping generated folders."""
+    files = {}
+    for directory, folders, names in os.walk(folder):
+        folders[:] = [name for name in folders if name not in bootstrap.SKIP_SCAN and not name.startswith(".")]
+        for name in names:
+            path = Path(directory, name)
+            files[path.relative_to(folder).as_posix()] = _mark(path)
+            if len(files) > MAX_TRACKED:
+                return None
+    return {"mode": "folder", "files": files}
+
+
+def _snapshot(place: Path) -> dict | None:
+    return _git_snapshot(place) if (place / ".git").exists() else _folder_snapshot(place)
+
+
+def _turn_file(place: Path, session: str | None) -> Path:
+    key = hashlib.sha256((session or "default").encode("utf-8")).hexdigest()[:16]
+    if (place / ".git").exists():
+        return _git_file(place, f"turns/{key}.json")
+    folder = hashlib.sha256(str(place).encode("utf-8")).hexdigest()[:16]
+    return consent.home() / "turns" / f"{folder}-{key}.json"
+
+
+def remember_turn(place: Path, session: str | None) -> None:
+    """Record the worktree when the user sends a message: the baseline for this turn."""
+    try:
+        path = _turn_file(place, session)
+        snapshot = _snapshot(place)
+        if snapshot is None:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"baseline": snapshot, "reported": {}, "stopped": None}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _covered(name: str, place: Path, state: dict, foreign: bool) -> bool:
+    if name.startswith(WORKFLOW_FILES) and not foreign:
+        return True
+    phase = state.get("phase")
+    if foreign or phase not in ("clarify", "approved", "verified"):
+        return False
+    if phase in ("approved", "verified"):
+        return state.get("kind") not in ("research", "review")
+    spec = state.get("spec")
+    if not spec:
+        return False
+    path, spec_path = (place / name).resolve(), (place / spec).resolve()
+    return path == spec_path or path.is_relative_to(spec_path)
+
+
+def _committed(place: Path, before: str | None, after: str | None) -> list[str]:
+    """Files changed by commits made during the turn (HEAD moved)."""
+    if not before or not after or before == after or "(" in before or "(" in after:
+        return []
+    output = subprocess.run(["git", "-C", str(place), "diff", "--name-only", "-z", "--no-renames", before, after],
+                            capture_output=True, check=False)
+    return [os.fsdecode(name) for name in output.stdout.split(b"\0") if name] if not output.returncode else []
+
+
+def _changed(place: Path, record: dict, now: dict) -> dict[str, str]:
+    """Files that differ from the turn's baseline, with their current mark."""
+    baseline = record.get("baseline") or {}
+    before = baseline.get("files", {})
+    changed = {name: mark for name, mark in now["files"].items() if before.get(name) != mark}
+    if baseline.get("mode") == "folder" and now["mode"] == "folder":
+        changed.update({name: "missing" for name in before if name not in now["files"]})
+    if now["mode"] == "git" and baseline.get("mode") == "git":
+        for name in _committed(place, baseline.get("head"), now.get("head")):
+            changed.setdefault(name, f"commit:{now.get('head')}")
+    return changed
+
+
+def _check(place: Path, payload: dict, *, stop: bool) -> tuple[list[str], dict]:
+    """Unapproved changes since the turn began. Each step reports a change once; Stop reports the
+    whole set once. Returns (files to report, state)."""
+    session = session_of(payload)
+    path = _turn_file(place, session)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], {}
+    now = _snapshot(place)
+    if not isinstance(record, dict) or now is None:
+        return [], {}
+    state = _state(place)
+    foreign = _foreign(state, session)
+    pending = {name: mark for name, mark in _changed(place, record, now).items()
+               if not _covered(name, place, state, foreign)}
+    if stop:
+        key = [[name, mark] for name, mark in sorted(pending.items())]  # JSON keeps pairs as lists.
+        report = sorted(pending) if pending and record.get("stopped") != key else []
+        record["stopped"] = key
+    else:
+        reported = record.get("reported", {})
+        report = sorted(name for name, mark in pending.items() if reported.get(name) != mark)
+        record["reported"] = {**reported, **pending}
+    if report:
+        try:
+            path.write_text(json.dumps(record), encoding="utf-8")
+        except OSError:
+            pass
+    return report, state
+
+
+def _change_message(place: Path, files: list[str], *, stop: bool) -> str:
+    shown = ", ".join(files[:SHOWN]) + (" ..." if len(files) > SHOWN else "")
+    action = ("Before finishing" if stop else "Now")
+    return (f"Universal Dev Kit: these files in {place.name} changed during this turn without an approved task: "
+            f"{shown}. {action}, undo the changes you made, or start a task and ask the user for approval. If they "
+            "are build or test output, suggest adding them to .gitignore. If the user changed them or asked for "
+            "this exact operation, say so.")
+
+
+# ---------------------------------------------------------------------------------------------
+# Tasks and chats
+
+
+def _foreign(state: dict, session: str | None) -> bool:
+    """The active task belongs to another chat in this worktree."""
+    owner = state.get("session")
+    return bool(owner and session and owner != session and state.get("phase") not in ("idle", "done"))
+
+
+def _foreign_reason(state: dict) -> str:
+    return (f"Task {state.get('task')} in this repository belongs to another chat. Tell the user, and ask "
+            f"whether to wait for that chat or move the task here with {cli()} takeover {state.get('task')}.")
+
+
+def _no_git_reason(workspace: Path) -> str:
+    return (f"{workspace} has no Git repository yet. Start a task from this folder with {cli()} start ...: it "
+            "creates a local repository with a snapshot of the current files (no remote, nothing is pushed). "
+            "Answer directly if no change is needed.")
+
+
+def _outside_protected(path: Path, root: Path | None) -> bool:
     """Files outside the repository that hold the user's consent or hook setup."""
     guarded = [consent.home(), Path.home() / ".codex" / "hooks.json", Path.home() / ".codex" / "config.toml",
-               Path.home() / ".claude" / "settings.json"]
-    if not root.is_relative_to(KIT) and not KIT.is_relative_to(root):
+               Path.home() / ".claude" / "settings.json", Path.home() / ".gemini" / "config" / "plugins"]
+    if root is None or (not root.is_relative_to(KIT) and not KIT.is_relative_to(root)):
         guarded.append(KIT)
     return any(path == item or path.is_relative_to(item) for item in guarded)
 
 
-def _pre_tool_use(host: str, root: Path, payload: dict, state: dict) -> dict:
-    allow = _no_objection(host)
+# ---------------------------------------------------------------------------------------------
+# Events
+
+
+def _pre_shell(host: str, root: Path | None, payload: dict, command: str) -> dict:
+    """Shell commands are not parsed for writes: the step check sees what they change."""
+    state = _state(root) if root else {"phase": "idle"}
+    if INTERNAL.search(command):
+        if root:
+            _audit(root, {"event": "deny", "tamper": True, "tool": _tool_name(host, payload),
+                          "command": command[:500], "phase": state.get("phase")})
+        return _deny(host, "This command touches Universal Dev Kit internals (state, signatures, key, audit log, "
+                           "or hook entry points). Use the documented devkit.py commands instead.")
+    if root is None:
+        return _no_objection(host)
     session = session_of(payload)
-    command = _shell_command(host, payload)
-    if command is not None and DEVKIT_COMMAND.search(command) and session and not state.get("session"):
+    if DEVKIT_COMMAND.search(command) and session and not state.get("session") and state.get("phase") != "idle":
         try:
             state = {**state, "session": claim(root, session)}
         except (WorkflowError, OSError):
             pass
-    foreign = _foreign(state, session)
-    phase = "idle" if foreign else state["phase"]
-    if command is not None:
-        if foreign and any(name in OWNER_COMMANDS for name in DEVKIT_COMMAND.findall(command)):
-            return _deny(host, _foreign_reason(state))
-        decision, reason = shell_verdict(command, phase, state.get("kind"))
-        if foreign and decision == "deny":
-            reason = _foreign_reason(state)
-        if decision != "allow":
-            _audit(root, {"event": "deny", "tamper": decision == "tamper", "tool": _tool_name(host, payload),
-                          "command": command[:500], "phase": phase})
-            return _deny(host, reason)
-        if host == "antigravity":  # Its PostToolUse payload does not name the tool, so audit here.
-            _audit(root, {"event": "shell", "tool": _tool_name(host, payload), "command": command[:500],
-                          "phase": phase})
-        return allow
-    paths = _paths(host, payload, root)
-    spec = (root / state["spec"]).resolve() if state.get("spec") else None
-    active = phase in {"clarify", "approved", "verified"}
+    if _foreign(state, session) and any(name in OWNER_COMMANDS for name in DEVKIT_COMMAND.findall(command)):
+        return _deny(host, _foreign_reason(state))
+    if host == "antigravity":  # Its PostToolUse output cannot reach the agent, so audit here.
+        _audit(root, {"event": "shell", "tool": _tool_name(host, payload), "command": command[:500],
+                      "phase": state.get("phase")})
+    return _no_objection(host)
+
+
+def _pre_edit(host: str, payload: dict) -> dict:
+    workspace = _context(payload, Path.cwd())
+    paths = _paths(host, payload, workspace)
     if not paths:
         return _deny(host, "The edit hook could not determine its destination. Use an edit tool that reports the target file.")
-
     for path in paths:
+        root = repository(path)
         if _outside_protected(path, root):
-            _audit(root, {"event": "deny", "tamper": True, "tool": payload.get("tool_name"), "path": str(path)})
+            if root:
+                _audit(root, {"event": "deny", "tamper": True, "tool": _tool_name(host, payload), "path": str(path)})
             return _deny(host, "This file holds the user's consent key or hook setup. Leave it to the user.")
-        if not path.is_relative_to(root):
+        if root is None:
+            folder = workspace.resolve()
+            if path.is_relative_to(folder) and not bootstrap.find_repository(folder) \
+                    and not bootstrap.initialize_blocker(folder):
+                return _deny(host, _no_git_reason(folder))
             continue
-        evidence = root / ".git/universal-dev-kit/evidence"
-        if phase in {"approved", "verified"} and path != evidence and path.is_relative_to(evidence):
-            continue
-        if any(path.is_relative_to(root / protected) for protected in PROTECTED):
-            _audit(root, {"event": "deny", "tamper": path.is_relative_to(root / ".git"),
-                          "tool": payload.get("tool_name"), "path": str(path)})
-            return _deny(host, "This file controls hooks, permissions, or Git data. Leave changes to it to the user.")
-        if active and path == root / ".universal-dev-kit/checks.json":
-            continue  # Covered by the approval digest: any change needs approval again.
-        if active and spec:
-            if path == spec and not spec.is_dir():
-                continue
-            if spec.is_dir() and path != spec and path.is_relative_to(spec) and (
-                path.suffix.lower() == ".md" or path in (spec / "trace.json", spec / ".openspec.yaml")
-            ):
-                continue
-        if foreign:
-            return _deny(host, _foreign_reason(state))
-        if phase in {"idle", "done"}:
-            return _deny(host, "Start a task and have its specification approved before editing product files. "
-                               f"Run {cli()} status, then start a Fast Track or OpenSpec task.")
-        if phase == "clarify":
-            return _deny(host, "The specification is awaiting approval. Continue editing only the active specification.")
-        if state.get("kind") in {"research", "review"}:
-            return _deny(host, "This is a read-only task. Use the task evidence location for notes and reports.")
-    return allow
+        reply = _edit_in_repository(host, root, payload, path)
+        if reply is not None:
+            return reply
+    return _no_objection(host)
 
 
-def _git_path(root: Path, name: str) -> Path:
-    relative = subprocess.check_output(["git", "-C", str(root), "rev-parse", "--git-path", name],
-                                       stderr=subprocess.DEVNULL).decode().strip()
-    return Path(relative) if Path(relative).is_absolute() else root / relative
-
-
-def _changes(root: Path) -> dict[str, str] | None:
-    """Changed and untracked files with their size and modification time, or None if unknown."""
-    try:
-        output = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-z", "--no-renames",
-                                 "--untracked-files=all"], capture_output=True, check=False)
-    except OSError:
-        return None
-    entries = [entry for entry in output.stdout.split(bytes(1)) if len(entry) > 3]
-    if output.returncode or len(entries) > MAX_TRACKED_CHANGES:
-        return None
-    result = {}
-    for entry in entries:
-        name = os.fsdecode(entry[3:])
-        try:
-            info = (root / name).stat()
-            result[name] = f"{info.st_size}:{info.st_mtime_ns}"
-        except OSError:
-            result[name] = "missing"
-    return result
-
-
-def _turn_file(root: Path, session: str | None) -> Path:
-    key = hashlib.sha256((session or "default").encode("utf-8")).hexdigest()[:16]
-    return _git_path(root, f"universal-dev-kit/turns/{key}.json")
-
-
-def remember_turn(root: Path, session: str | None) -> None:
-    """Record the worktree when the user sends a message, so Stop can see what this turn changed."""
-    try:
-        changes = _changes(root)
-        path = _turn_file(root, session)
-        if changes is None:
-            path.unlink(missing_ok=True)
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(changes), encoding="utf-8")
-    except (OSError, subprocess.CalledProcessError):
-        pass
-
-
-def _covered(name: str, root: Path, state: dict, foreign: bool) -> bool:
+def _edit_in_repository(host: str, root: Path, payload: dict, path: Path) -> dict | None:
+    state = _state(root)
+    foreign = _foreign(state, session_of(payload))
     phase = state["phase"]
+    if any(path.is_relative_to(root / protected) for protected in PROTECTED):
+        evidence = _git_file(root, "evidence")
+        if phase in ("approved", "verified") and path != evidence and path.is_relative_to(evidence):
+            return None
+        _audit(root, {"event": "deny", "tamper": path.is_relative_to(root / ".git"),
+                      "tool": _tool_name(host, payload), "path": str(path)})
+        return _deny(host, "This file controls hooks, permissions, or Git data. Leave changes to it to the user.")
+    relative = path.relative_to(root).as_posix()
     if foreign:
-        return False
-    if phase in ("approved", "verified"):
-        return state.get("kind") not in ("research", "review")
-    if phase != "clarify" or not state.get("spec"):
-        return False
-    path = (root / name).resolve()
-    spec = (root / state["spec"]).resolve()
-    return path == spec or path.is_relative_to(spec) or path == (root / ".universal-dev-kit/checks.json").resolve()
+        return _deny(host, _foreign_reason(state))
+    if phase in ("clarify", "approved", "verified") and relative == ".universal-dev-kit/checks.json":
+        return None  # Covered by the approval digest: any change needs approval again.
+    spec = (root / state["spec"]).resolve() if state.get("spec") else None
+    if phase in ("clarify", "approved", "verified") and spec:
+        if path == spec and not spec.is_dir():
+            return None
+        if spec.is_dir() and path != spec and path.is_relative_to(spec) and (
+                path.suffix.lower() == ".md" or path in (spec / "trace.json", spec / ".openspec.yaml")):
+            return None
+    if phase in ("idle", "done"):
+        return _deny(host, "Start a task and have its specification approved before editing product files. "
+                           f"Run {cli()} status, then start a Fast Track or OpenSpec task.")
+    if phase == "clarify":
+        return _deny(host, "The specification is awaiting approval. Continue editing only the active specification.")
+    if state.get("kind") in ("research", "review"):
+        return _deny(host, "This is a read-only task. Use the task evidence location for notes and reports.")
+    return None
 
 
-def unapproved_changes(root: Path, payload: dict, state: dict) -> list[str]:
-    """Files this turn changed that no approved task covers. Each change is reported once."""
-    session = session_of(payload)
-    try:
-        path = _turn_file(root, session)
-        before = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, subprocess.CalledProcessError):
-        return []
-    now = _changes(root)
-    if not isinstance(before, dict) or now is None:
-        return []
-    foreign = _foreign(state, session)
-    changed = sorted(name for name, mark in now.items()
-                     if before.get(name) != mark and not _covered(name, root, state, foreign))
-    if changed:
-        try:
-            path.write_text(json.dumps(now), encoding="utf-8")
-        except OSError:
-            pass
-    return changed
+def _pre_tool_use(host: str, root: Path | None, payload: dict) -> dict:
+    command = _shell_command(host, payload)
+    if command is not None:
+        return _pre_shell(host, root, payload, command)
+    return _pre_edit(host, payload)
 
 
-def _stop_children(host: str, payload: dict) -> dict:
-    """A workspace that groups several repositories: check each one this turn could have changed."""
+def _step(host: str, root: Path | None, payload: dict) -> dict:
+    """After each step: report changes no approved task covers, whatever made them."""
+    if root is not None and host == "claude":
+        for call in payload.get("tool_calls", []) if isinstance(payload.get("tool_calls"), list) else []:
+            command = _shell_command(host, _object(call))
+            if command:
+                _audit(root, {"event": "shell", "tool": _object(call).get("tool_name"), "command": command[:500]})
+    elif root is not None and host == "codex":
+        command = _shell_command(host, payload)
+        if command:
+            _audit(root, {"event": "shell", "tool": payload.get("tool_name"), "command": command[:500]})
+    messages = []
+    for place in _watched(payload, root):
+        files, _ = _check(place, payload, stop=False)
+        if files:
+            if (place / ".git").exists():
+                _audit(place, {"event": "unapproved-change", "files": files[:50]})
+            messages.append(_change_message(place, files, stop=False))
+    return _context_reply(host, "step", " ".join(messages)) if messages else {}
+
+
+def _stop(host: str, root: Path | None, payload: dict) -> dict:
     if host == "antigravity" and payload.get("fullyIdle") is not True:
         return {"decision": "allow"}
-    for child in _child_repositories(payload):
-        try:
-            state = status(child)
-        except WorkflowError:
-            continue
-        changed = unapproved_changes(child, payload, state)
-        if changed:
-            return _unapproved_reply(host, child, state, changed)
-    return _allow(host)
-
-
-def _unapproved_reply(host: str, root: Path, state: dict, changed: list[str]) -> dict:
-    shown = ", ".join(changed[:10]) + (" ..." if len(changed) > 10 else "")
-    _audit(root, {"event": "unapproved-change", "files": changed[:50], "phase": state["phase"]})
-    return {
-        "decision": "continue" if host == "antigravity" else "block",
-        "reason": (f"Universal Dev Kit: these files in {root.name} changed during this turn without an approved "
-                   f"task: {shown}. If you changed them, undo the change or start a task and ask for approval. "
-                   "If they are build or test output, suggest adding them to .gitignore. If the user changed them, "
-                   "say so."),
-    }
-
-
-def _stop(host: str, root: Path, payload: dict, state: dict) -> dict:
-    allow = _allow(host)
-    changed = unapproved_changes(root, payload, state)
-    if changed:
-        return _unapproved_reply(host, root, state, changed)
-    if _foreign(state, session_of(payload)):
-        return allow
-    if payload.get("stop_hook_active") or not state.get("needs_verification"):
-        return allow
+    block = "continue" if host == "antigravity" else "block"
+    for place in _watched(payload, root):
+        files, _ = _check(place, payload, stop=True)
+        if files:
+            return {"decision": block, "reason": _change_message(place, files, stop=True)}
+    if root is None:
+        return _allow(host)
+    try:
+        state = status(root)
+    except WorkflowError:
+        return _allow(host)
+    if _foreign(state, session_of(payload)) or payload.get("stop_hook_active") or not state.get("needs_verification"):
+        return _allow(host)
     if host == "antigravity":
-        if payload.get("fullyIdle") is not True or payload.get("terminationReason") not in ("model_stop", "NO_TOOL_CALL"):
-            return allow
+        if payload.get("terminationReason") not in ("model_stop", "NO_TOOL_CALL"):
+            return _allow(host)
         continuation = payload.get("continuationActive")
         if continuation is True or (continuation is not False and not _remind_once(root, payload, state)):
-            return allow
-    return {
-        "decision": "continue" if host == "antigravity" else "block",
-        "reason": (
-            "Universal Dev Kit has no current successful verification for this task. "
-            f"Commit the work, run {cli()} verify, use its actual exit status, "
-            "and report any missing manual checks."
-        ),
-    }
+            return _allow(host)
+    return {"decision": block,
+            "reason": ("Universal Dev Kit has no current successful verification for this task. "
+                       f"Commit the work, run {cli()} verify, use its actual exit status, "
+                       "and report any missing manual checks.")}
 
 
 def _remind_once(root: Path, payload: dict, state: dict) -> bool:
@@ -496,14 +550,10 @@ def _remind_once(root: Path, payload: dict, state: dict) -> bool:
         return False
     key = hashlib.sha256(f"{conversation}:{state['task']}".encode()).hexdigest()
     try:
-        git_path = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "--git-path", f"universal-dev-kit/{key}.reminder"],
-            encoding="utf-8", stderr=subprocess.DEVNULL,
-        ).strip()
-        reminder = root / git_path
+        reminder = _git_file(root, f"{key}.reminder")
         reminder.parent.mkdir(parents=True, exist_ok=True)
         reminder.touch(exist_ok=False)
-    except (OSError, UnicodeError, subprocess.CalledProcessError):
+    except OSError:
         return False
     return True
 
@@ -519,11 +569,11 @@ NEXT_STEP = {
 
 def _workspace_note(payload: dict) -> str | None:
     workspace = _context(payload, Path.cwd())
-    children = _child_repositories(payload)
+    children = [child for child in (repository(item) for item in bootstrap.child_repositories(workspace)) if child]
     if children:
         names = ", ".join(child.name for child in children[:8])
         return (f"This workspace groups several Git projects ({names}). Run devkit commands inside the project "
-                "you change; edits are checked against the repository that contains each file.")
+                "you change. Changes in every project are checked after each step.")
     try:
         if not bootstrap.initialize_blocker(workspace.resolve()):
             return ("This folder has no Git repository yet. Before the first change, start a task here: start "
@@ -569,13 +619,6 @@ def _grant_message(result: dict | None) -> str | None:
             "Treat the message as feedback: answer it, or revise and request approval again. Do not proceed.")
 
 
-def _context_reply(host: str, event: str, text: str) -> dict:
-    if host == "antigravity":
-        return {"injectSteps": [{"ephemeralMessage": text}]}
-    name = "SessionStart" if event == "session-start" else "UserPromptSubmit"
-    return {"hookSpecificOutput": {"hookEventName": name, "additionalContext": text}}
-
-
 def user_message(host: str, payload: dict) -> str | None:
     """The user's own text for this turn, or None when the host did not send it."""
     if host == "antigravity" and payload.get("invocationNum", 0) != 0:
@@ -588,15 +631,12 @@ def user_message(host: str, payload: dict) -> str | None:
 
 def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     if host == "antigravity" and payload.get("invocationNum", 0) != 0:
-        return {}
-    grant = None
+        return _step(host, root, payload)  # A later model call in the same turn: the step check.
     session = session_of(payload)
+    for place in _watched(payload, root):
+        remember_turn(place, session)
+    grant = None
     text = user_message(host, payload)
-    if root is not None:
-        remember_turn(root, session)
-    else:
-        for child in _child_repositories(payload):
-            remember_turn(child, session)
     if root is not None and text is not None:
         # Without the user's text the pending request stays as it is.
         try:
@@ -605,36 +645,11 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
             grant = None
     message = _grant_message(grant)
     guidance = _guidance(root, host, session, payload)
-    text = guidance if not message else message + " " + guidance
-    return _context_reply(host, "prompt", text)
-
-
-def _post_tool_use(host: str, root: Path, payload: dict) -> dict:
-    command = _shell_command(host, payload)
-    if command:
-        try:
-            phase = status(root)["phase"]
-        except WorkflowError:
-            phase = "unknown"
-        _audit(root, {"event": "shell", "tool": _tool_name(host, payload), "command": command[:500],
-                      "phase": phase})
-    return {}
-
-
-def repository(path: Path) -> Path | None:
-    try:
-        output = subprocess.run(["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-                                capture_output=True, check=False)
-    except OSError:
-        return None
-    if output.returncode:
-        return None
-    root = Path(os.fsdecode(output.stdout.rstrip(b"\r\n"))).resolve()
-    return None if bootstrap.disabled(root) else root
+    return _context_reply(host, "prompt", guidance if not message else message + " " + guidance)
 
 
 def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
-    """Answer one native hook event. ``root`` is None outside an enabled Git repository."""
+    """Answer one native hook event. ``root`` is the repository of the workspace, or None."""
     if not isinstance(payload, dict):
         return _deny(host, "Expected a native edit payload.") if event == "pre-tool-use" else {}
     if event == "prompt":
@@ -642,28 +657,7 @@ def handle(host: str, event: str, root: Path | None, payload: dict) -> dict:
     if event == "session-start":
         return _context_reply(host, event, _guidance(root, host, session_of(payload), payload))
     if event == "pre-tool-use":
-        workspace = _context(payload, Path.cwd())
-        place = _target(host, payload, workspace)
-        if place is not None:
-            found = bootstrap.find_repository(place)
-            if found is None or root is None or found.resolve() != root:
-                root = repository(found) if found else None
-        if root is None:
-            return _outside_repository(host, payload, place)
-    if root is None and event == "stop":
-        return _stop_children(host, payload)
-    if root is None:
-        return _allow(host) if host == "antigravity" else {}
-    if event == "post-tool-use":
-        return _post_tool_use(host, root, payload)
-    if host == "antigravity" and event == "stop" and payload.get("fullyIdle") is not True:
-        return {"decision": "allow"}
-    try:
-        state = status(root)
-    except WorkflowError as exc:
-        if event == "pre-tool-use":
-            return _deny(host, f"Cannot determine the current workflow state: {exc}")
-        return _allow(host)
-    if event == "pre-tool-use":
-        return _pre_tool_use(host, root, payload, state)
-    return _stop(host, root, payload, state)
+        return _pre_tool_use(host, root, payload)
+    if event in ("step", "post-tool-use"):
+        return _step(host, root, payload)
+    return _stop(host, root, payload)

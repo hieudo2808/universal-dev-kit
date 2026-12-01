@@ -46,6 +46,23 @@ def find_repository(path: Path) -> Path | None:
     return None
 
 
+def git_dir(root: Path) -> Path:
+    """The Git directory of a working tree: .git itself, or the folder a .git file points to
+    (linked worktrees and submodules). Read from disk so hooks need no Git process."""
+    marker = root / ".git"
+    if marker.is_dir():
+        return marker
+    try:
+        text = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        text = ""
+    if text.startswith("gitdir:"):
+        target = Path(text[len("gitdir:"):].strip())
+        return (target if target.is_absolute() else root / target).resolve()
+    output = _git(root, "rev-parse", "--absolute-git-dir")
+    return Path(os.fsdecode(output.stdout.strip()))
+
+
 def child_repositories(path: Path, depth: int = 2, limit: int = 20) -> list[Path]:
     """Git repositories directly inside ``path`` (a workspace that groups several projects)."""
     found: list[Path] = []
