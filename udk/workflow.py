@@ -19,7 +19,6 @@ from . import bootstrap, consent, policy
 
 
 CHECKS = policy.CHECKS
-STATE = "universal-dev-kit/state.json"  # Legacy single-task location; migrated into tasks/.
 WORKFLOW_PREFIXES = ("openspec/", "fast-track/", ".universal-dev-kit/")
 STARTER_SECONDS = 600
 CURRENT_CONFIG = object()
@@ -767,18 +766,15 @@ def request_approval(root: Path, task: str) -> dict:
         return _describe(root, state)
 
 
-def request_confirmation(root: Path, token: str, label: str, *, any_session: bool = False,
-                         task: str | None = None) -> dict:
+def request_confirmation(root: Path, token: str, label: str, *, task: str | None = None) -> dict:
     """Ask the user to confirm an exact record (manual checks, human review) in chat.
-
-    The reply must come from the chat that owns the task unless ``any_session`` is set.
-    """
+    The reply must come from the chat that owns the task."""
     path = _state_path(root, task)
     with _lock(path):
         state = _require_state(path)
         state["pending"] = {"kind": "confirm", "token": token, "code": consent.code(token),
                             "label": label, "at": consent.now(),
-                            "session": None if any_session else state.get("session")}
+                            "session": state.get("session")}
         _write_state(path, state)
         return _describe(root, state)
 
