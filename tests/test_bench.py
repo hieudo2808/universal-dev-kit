@@ -148,6 +148,15 @@ class BenchTests(unittest.TestCase):
             self.assertIn("not found", bench.CodexHost(None).unavailable())
         self.assertIn("could not run", bench.CodexHost(str(self.parent / "missing.exe")).unavailable())
 
+    def test_udk_done_reads_archive_history_and_done_phase(self):
+        repo = bench.make_repo(self.tasks["bugfix-range"], "udk", self.parent)
+        self.assertFalse(bench.udk_done(repo, {"phase": "approved"}))
+        self.assertTrue(bench.udk_done(repo, {"phase": "done"}))
+        history = repo / ".git" / "universal-dev-kit" / "history.jsonl"
+        history.parent.mkdir(parents=True)
+        history.write_text('{"task": "fix", "archived_to": null}\n', encoding="utf-8")
+        self.assertTrue(bench.udk_done(repo, {"phase": "idle"}))
+
     def test_codex_sandbox_lets_the_run_repository_commit(self):
         config = " ".join(bench.CodexHost("codex")._config(self.parent / "repo"))
         self.assertIn('sandbox_mode="workspace-write"', config)

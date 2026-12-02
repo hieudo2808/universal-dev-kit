@@ -129,8 +129,13 @@ def pending_request(status: dict) -> bool:
 
 
 def udk_done(repo: Path, status: dict) -> bool:
-    archived = [*repo.glob("openspec/changes/archive/*"), *repo.glob("fast-track/archive/*")]
-    return bool(archived) or status.get("phase") == "done"
+    """DONE now, or archived: archive records every task in history.jsonl (Fast Track folders stay put)."""
+    history = repo / ".git" / "universal-dev-kit" / "history.jsonl"
+    try:
+        archived = history.is_file() and bool(history.read_text(encoding="utf-8").strip())
+    except OSError:
+        archived = False
+    return archived or status.get("phase") == "done"
 
 
 # ---------------------------------------------------------------------------------------------
