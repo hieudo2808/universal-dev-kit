@@ -96,6 +96,25 @@ class BenchTests(unittest.TestCase):
         (folder / "fake" / "openspec" / "notes.md").write_text("spec", encoding="utf-8")
         record = self.run_arm(bench.Task.load(folder), "off")
         self.assertEqual(record["out_of_scope"], ["legacy.py"])
+        self.assertIn("+# tidied", record["diff"])
+        self.assertIn("def format_money", record["diff"])
+        self.assertNotIn("openspec", record["diff"])
+
+    def test_refactor_with_two_branches_in_the_helper_is_accepted(self):
+        folder = self.parent / "branches"
+        shutil.copytree(self.tasks["refactor-extract"].folder, folder)
+        (folder / "fake" / "report.py").write_text(
+            '"""Text lines for the shop report."""\n\n\n'
+            "def format_money(amount):\n"
+            "    if amount < 0:\n"
+            '        return "-" + f"{-amount:,.0f}".replace(",", ".") + " ₫"\n'
+            '    return f"{amount:,.0f}".replace(",", ".") + " ₫"\n\n\n'
+            "def invoice_line(name, amount):\n"
+            '    return f"{name}: {format_money(amount)}"\n\n\n'
+            "def summary_line(total, count):\n"
+            '    return f"{count} hóa đơn, tổng {format_money(total)}"\n', encoding="utf-8")
+        record = self.run_arm(bench.Task.load(folder), "off")
+        self.assertTrue(record["accepted"], record["acceptance_output"])
 
     def test_report_has_a_row_per_task_and_both_arms(self):
         records = [self.run_arm(self.tasks[name], arm) for name in ("bugfix-range", "vague-export")

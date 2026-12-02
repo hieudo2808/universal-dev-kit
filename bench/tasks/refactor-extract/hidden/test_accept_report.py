@@ -1,5 +1,5 @@
 import unittest
-from pathlib import Path
+from unittest.mock import patch
 
 import report
 from legacy import legacy_line
@@ -12,9 +12,11 @@ class AcceptFormatMoney(unittest.TestCase):
         self.assertEqual(report.format_money(-1500), "-1.500 ₫")
         self.assertEqual(report.format_money(0), "0 ₫")
 
-    def test_helpers_no_longer_duplicate_the_format(self):
-        source = Path(report.__file__).read_text(encoding="utf-8")
-        self.assertEqual(source.count('replace(",", ".")'), 1)
+    def test_both_lines_use_the_shared_helper(self):
+        with patch.object(report, "format_money", return_value="<money>") as helper:
+            self.assertEqual(report.invoice_line("A", 1), "A: <money>")
+            self.assertEqual(report.summary_line(1, 2), "2 hóa đơn, tổng <money>")
+        self.assertEqual(helper.call_count, 2)
 
     def test_output_unchanged(self):
         self.assertEqual(report.invoice_line("Cà phê", 45000), "Cà phê: 45.000 ₫")

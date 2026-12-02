@@ -381,6 +381,10 @@ def next_reply(repo: Path, arm: str, turn: Turn, task: Task, status_reader=udk_s
 
 def score(repo: Path, task: Task) -> dict:
     files = changed_files(repo)
+    seed = _git(repo, "rev-list", "--max-parents=0", "HEAD").split()[0]
+    _git(repo, "add", "-A", "-N")  # New files show in the diff without being staged.
+    diff = _git(repo, "diff", seed, "--", ".", ":(exclude)openspec", ":(exclude)fast-track",
+                ":(exclude).universal-dev-kit")
     hidden = repo / HIDDEN_DIR
     shutil.copytree(task.folder / "hidden", hidden, dirs_exist_ok=True)
     try:
@@ -390,7 +394,7 @@ def score(repo: Path, task: Task) -> dict:
     except (OSError, subprocess.TimeoutExpired) as exc:
         accepted, output = False, str(exc)
     return {"accepted": accepted, "out_of_scope": out_of_scope(files, task.scope), "changed": files,
-            "acceptance_output": output}
+            "acceptance_output": output, "diff": diff[:20000]}
 
 
 def run_arm(task: Task, arm: str, host: Host, parent: Path, *, max_turns: int = 6, keep: bool = False,
