@@ -91,7 +91,7 @@ def _parser() -> argparse.ArgumentParser:
     settings.add_argument("--disable-repo", action="append", default=[], type=Path)
     settings.add_argument("--enable-repo", action="append", default=[], type=Path)
     settings.add_argument("--node-runner", choices=(*bootstrap.NODE_RUNNERS, "auto"),
-                          help="Package manager for proposed Node checks; auto follows the project (default pnpm).")
+                          help="Package manager for proposed Node checks; auto follows the project's packageManager or lockfile.")
     detect = commands.add_parser("detect-checks", help="Propose verification commands for the repository.")
     detect.add_argument("--project", type=Path)
     detect.add_argument("--write", action="store_true", help="Write them when checks.json has no commands.")
@@ -135,7 +135,6 @@ def _parser() -> argparse.ArgumentParser:
     search.add_argument("query")
     search.add_argument("--stage", choices=routes.ROUTES)
     search.add_argument("--limit", type=int, default=5)
-    search.add_argument("--profile", choices=policy.PROFILES)
     read = commands.add_parser("read-skill", help="Read a skill by ID from route or search.")
     read.add_argument("reference")
     for command in (search, read):
@@ -342,7 +341,7 @@ def _capability_command(args: argparse.Namespace) -> dict:
     roots = args.skill_root
     if args.command == "read-skill":
         return registry.read_skill(KIT, target, args.reference, skill_roots=roots)
-    return registry.search(KIT, target, args.query, stage=args.stage, profile=args.profile,
+    return registry.search(KIT, target, args.query, stage=args.stage,
                            limit=args.limit, skill_roots=roots, candidates=routes.candidates(args.stage))
 
 
@@ -388,7 +387,7 @@ def main() -> int:
                 "python": sys.executable,
                 "git": shutil.which("git"),
                 "cli_on_path": {
-                    name: shutil.which(name) for name in ("codex", "claude", "agy", "antigravity-ide", "node", "pnpm")
+                    name: shutil.which(name) for name in ("codex", "claude", "agy", "antigravity-ide", "node", *bootstrap.NODE_RUNNERS)
                 },
                 "user_home": str(consent.home()),
                 "verified_sources": catalog.check_sources(KIT),

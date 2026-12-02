@@ -236,8 +236,8 @@ def _scripts(package: dict) -> dict:
 NODE_RUNNERS = ("pnpm", "npm", "yarn", "bun")
 
 
-def _node_runner(root: Path, package: dict) -> str:
-    """The user's configured runner, then the project's packageManager field, then its lockfile, else pnpm."""
+def _node_runner(root: Path, package: dict) -> str | None:
+    """The user's configured runner, then the project's packageManager field, then its lockfile, else none."""
     chosen = config().get("node_runner")
     if chosen in NODE_RUNNERS:
         return chosen
@@ -248,7 +248,7 @@ def _node_runner(root: Path, package: dict) -> str:
                        ("package-lock.json", "npm")):
         if (root / lock).exists():
             return tool
-    return "pnpm"
+    return None
 
 
 def detect_checks(root: Path) -> dict:
@@ -269,10 +269,15 @@ def detect_checks(root: Path) -> dict:
         package = package if isinstance(package, dict) else {}
         scripts = _scripts(package)
         runner = _node_runner(root, package)
-        for script, check in (("build", "build"), ("typecheck", "typecheck"), ("lint", "lint"), ("test", "test"),
-                              ("test:smoke", "smoke"), ("test:e2e", "browser")):
-            if script in scripts and not str(scripts[script]).startswith("echo \"Error: no test"):
-                add(check, [runner, "run", script])
+        found = [(script, check) for script, check in (
+            ("build", "build"), ("typecheck", "typecheck"), ("lint", "lint"), ("test", "test"),
+            ("test:smoke", "smoke"), ("test:e2e", "browser"),
+        ) if script in scripts and not str(scripts[script]).startswith("echo \"Error: no test")]
+        if found and runner is None:
+            notes.append("Node project with no lockfile or packageManager field: set the package manager with "
+                         "devkit.py config --node-runner NAME, or name it in the approval package.")
+        for script, check in found if runner else ():
+            add(check, [runner, "run", script])
     if (root / "pyproject.toml").is_file() or (root / "setup.cfg").is_file() or (root / "pytest.ini").is_file() \
             or (root / "tests").is_dir():
         python = "python"

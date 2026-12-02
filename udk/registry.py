@@ -12,7 +12,7 @@ import unicodedata
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
-from . import catalog, policy
+from . import catalog
 
 try:
     import tomllib
@@ -35,18 +35,10 @@ PLUGIN_MANIFESTS = {
 SKIP_DIRS = {".git", ".venv", "node_modules", "__pycache__", "dist", "test", "tests", "fixtures"}
 CLI_TOOLS = (
     "agy", "antigravity", "claude", "codex", "dotnet", "gemini", "git", "node",
-    "openspec", "pnpm", "python", "python3", "skillrouter", "specify", "unity", "uv",
+    "openspec", "npm", "pnpm", "yarn", "bun", "python", "python3", "skillrouter", "specify", "unity", "uv",
 )
 MAX_FILE = 2 * 1024 * 1024
 BACKEND = "skillrouter-lexical"
-UNITY_PLAYTEST = "bmad-game-dev:src/workflows/gametest/gds-playtest-plan/SKILL.md"
-PROFILE_DEFAULTS = {
-    "unity": (
-        UNITY_PLAYTEST, "unity-test", "unity-build-pipeline",
-    ),
-    "web": ("web-perf", "ui-styling"),
-    "ai": ("openai-docs", "agents-sdk"),
-}
 BUNDLED_GUIDES = {
     "superpowers": {
         "brainstorming", "executing-plans", "receiving-code-review", "requesting-code-review",
@@ -72,21 +64,18 @@ VIETNAMESE_ALIASES = {
     "trien khai": "implement deployment",
     "thiet ke": "design architecture",
     "luong lam viec": "workflow",
-    "tro choi": "game unity",
-    "nhiem vu": "quest system game design unity gameplay",
+    "tro choi": "game",
+    "nhiem vu": "task quest",
     "phan thuong": "rewards progression",
     "giao dien": "ui interface",
     "trinh duyet": "browser",
-    "tri tue nhan tao": "ai evaluation",
+    "tri tue nhan tao": "ai",
 }
 
 CAPABILITY_ALIASES = {
     "grilling": ("grill", "grill-me", "clarify", "requirements"),
     "systematic-debugging": ("debug", "bugfix", "diagnose"),
     "verification-before-completion": ("verify", "verification", "done"),
-    "web-perf": ("web", "performance", "browser"),
-    "unity-test": ("unity", "editmode", "playtest"),
-    "openai-docs": ("ai", "agent", "openai"),
 }
 
 
@@ -338,40 +327,6 @@ def _scan_plugin_root(root, source, hosts, entries, warnings, seen):
                 _scan_skills(skill_root, identifier, hosts, entries, warnings, seen)
 
 
-def _capability_preferences(project, warnings):
-    config = _config(project / policy.CHECKS, warnings).get("capabilities", {})
-    if not isinstance(config, dict):
-        warnings.append("Profile capabilities must map profile names to capability IDs or names in checks.json.")
-        return {}
-    result = {}
-    for profile, selectors in config.items():
-        if profile not in policy.PROFILES or not isinstance(selectors, list) or any(
-            not isinstance(item, str) or not item.strip() or item != item.strip() for item in selectors
-        ):
-            warnings.append("Profile capabilities contain an invalid profile or capability list in checks.json.")
-            continue
-        result[profile] = list(dict.fromkeys(selectors))
-    return result
-
-
-def _preferred(entries, selectors, warnings, *, explicit):
-    result = []
-    for selector in selectors:
-        key = selector.casefold()
-        exact = [entry for entry in entries if entry["id"].casefold() == key]
-        matches = exact or [entry for entry in entries if entry["name"].casefold() == key
-                            and (explicit or entry["status"] != "bundled")]
-        matches = [entry for entry in matches if entry["status"] not in {"disabled", "missing"}
-                   and entry["policy"] not in {"fixture", "compatibility"}]
-        if len(matches) == 1:
-            if matches[0] not in result:
-                result.append(matches[0])
-        elif explicit:
-            detail = "ambiguous, use a registry ID" if matches else "unavailable"
-            warnings.append(f"Configured profile capability {selector!r} is {detail}.")
-    return result
-
-
 def _conflicts(entries):
     grouped = {}
     for entry in entries:
@@ -389,7 +344,7 @@ def _conflicts(entries):
     return conflicts
 
 
-def discover(kit, project, *, home=None, skill_roots=(), cli_tools=(), profile=None):
+def discover(kit, project, *, home=None, skill_roots=(), cli_tools=()):
     kit, project = Path(kit).resolve(), Path(project).resolve()
     environment = os.environ if home is None else {}
     home = Path.home() if home is None else Path(home).resolve()
@@ -451,10 +406,8 @@ def discover(kit, project, *, home=None, skill_roots=(), cli_tools=(), profile=N
     ):
         _scan_plugin_root(root, source, hosts, entries, warnings, seen)
 
-    preferences = _capability_preferences(project, warnings)
-    configured_clis = [selector[5:] for selectors in preferences.values() for selector in selectors if selector.startswith("path:")]
     existing_tools = set()
-    for tool in (*CLI_TOOLS, *cli_tools, *configured_clis):
+    for tool in (*CLI_TOOLS, *cli_tools):
         if not isinstance(tool, str) or not re.fullmatch(r"[\w.+-]+", tool) or not tool.strip("."):
             warnings.append("Capability discovery skipped an invalid executable name.")
             continue
@@ -463,14 +416,12 @@ def discover(kit, project, *, home=None, skill_roots=(), cli_tools=(), profile=N
         existing_tools.add(tool)
         executable = shutil.which(tool)
         entries.append(_entry("cli", tool, "path", executable, tool, "available" if executable else "missing", (), "external"))
-    configured = profile in preferences
-    preferred = _preferred(entries, preferences.get(profile, PROFILE_DEFAULTS.get(profile, ())), warnings, explicit=configured)
     entries = sorted(entries, key=lambda entry: (entry["kind"], entry["id"]))
     conflicts = _conflicts(entries)
     if conflicts:
         warnings.extend(f"Capability conflict for {item['kind']} {item['name']!r}; use a source-qualified ID."
                         for item in conflicts)
-    return {"entries": entries, "warnings": warnings, "preferred": preferred, "conflicts": conflicts}
+    return {"entries": entries, "warnings": warnings, "conflicts": conflicts}
 
 
 def _route(kit, request):
@@ -494,16 +445,15 @@ def _route(kit, request):
         raise RegistryError(f"Bundled SkillRouter could not run ({type(exc).__name__}).") from exc
 
 
-def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates=None, home=None, skill_roots=()):
+def search(kit, project, query, *, stage=None, limit=5, candidates=None, home=None, skill_roots=()):
     query = query.strip()
     if not query:
         raise RegistryError("Enter a skill name, source-qualified ID, or search query.")
     if not 1 <= limit <= 20:
         raise RegistryError("Skill search limit must be between 1 and 20.")
     normalized_query = normalize_query(query)
-    listing = discover(kit, project, home=home, skill_roots=skill_roots, profile=profile)
+    listing = discover(kit, project, home=home, skill_roots=skill_roots)
     permitted = None if candidates is None else set(candidates)
-    preferred = {item["id"] for item in listing["preferred"]}
     chosen = [
         item for item in listing["entries"] if item["kind"] == "skill" and item["name"] != "universal-dev-kit"
         and item["policy"] not in {"fixture", "compatibility"}
@@ -511,11 +461,10 @@ def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates
             item["status"] == "discovered"
             or permitted is None and item["policy"] == "guide"
             or permitted is not None and (item["source"], item["relative"]) in permitted
-            or item["id"] in preferred and (item["policy"] == "guide" or item["id"] == UNITY_PLAYTEST)
         )
     ]
-    result = {"backend": BACKEND, "hits": [], "warnings": listing["warnings"], "stage": stage, "profile": profile,
-              "preferred": listing["preferred"], "normalized_query": normalized_query,
+    result = {"backend": BACKEND, "hits": [], "warnings": listing["warnings"], "stage": stage,
+              "normalized_query": normalized_query,
               "conflicts": listing.get("conflicts", [])}
     key = query.casefold()
     named = [item for item in chosen if key in {item["name"].casefold(), f"{item['source']}:{item['name']}".casefold()}
@@ -526,8 +475,7 @@ def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates
     elif len(named) > 1:
         result["warnings"].append(f"Several skills match {query!r}. Use one of: {', '.join(item['id'] for item in named)}.")
     try:
-        response = _route(kit, {"action": "search", "entries": chosen, "query": normalized_query, "limit": limit,
-                                "preferred": sorted(preferred)})
+        response = _route(kit, {"action": "search", "entries": chosen, "query": normalized_query, "limit": limit})
     except RegistryError as exc:
         result["backend"] = "unavailable"
         result["warnings"].append(str(exc))

@@ -64,7 +64,8 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
    Unity được nhắc cấu hình), ghi vào `.universal-dev-kit/checks.json`, rồi chép sang
    `checks.json` riêng của task trong thư mục spec. Với Node, trình chạy lấy từ
    `config --node-runner`, rồi trường `packageManager`, rồi lockfile; không có gì thì
-   dùng `pnpm`. Đặt `python devkit.py config --node-runner pnpm` để luôn dùng pnpm.
+   không đề xuất lệnh Node và agent nêu trình chạy trong gói duyệt. Đặt
+   `python devkit.py config --node-runner NAME` (npm, pnpm, yarn, bun) để luôn dùng một trình.
 3. **Spec.** OpenSpec: proposal, design, delta spec (`## ADDED/MODIFIED/REMOVED
    Requirements`, SHALL/MUST, scenario WHEN/THEN), `tasks.md`; Fast Track chỉ cần
    `change.md`. `validate` kiểm tra cấu trúc theo luật OpenSpec.

@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { writeCore } from '../vendor/skillrouter/dist/src/core.js';
 import { buildIndexFrom, saveIndex } from '../vendor/skillrouter/dist/src/index.js';
 import { routeSearch } from '../vendor/skillrouter/dist/src/routing.js';
 import { findSkillForRead, readSkill } from '../vendor/skillrouter/dist/src/search.js';
@@ -48,8 +47,6 @@ for (const skill of index.skills) {
 saveIndex(index);
 
 if (request.action === 'search') {
-    const preferred = new Set(request.preferred);
-    writeCore([...registryIds].filter(([, entry]) => preferred.has(entry)).map(([id]) => id));
     const selected = await routeSearch(request.query, { k: request.limit, lexicalOnly: true });
     process.stdout.write(JSON.stringify({
         hits: selected.hits.map(hit => ({ id: registryIds.get(hit.skill.id), score: hit.score, weak: selected.weak })),

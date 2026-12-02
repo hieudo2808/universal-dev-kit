@@ -93,15 +93,15 @@ enabled = true
         self.assertNotIn("never-start-this-command", json.dumps(result))
         self.assertTrue(any(item["kind"] == "mcp" and item["status"] == "bundled" for item in result["entries"]))
 
-    def test_configured_profile_reports_capabilities_and_unavailable_entries(self):
+    def test_old_capabilities_setting_is_ignored(self):
         self.skill(self.project, ".agents/skills/independent-evals/SKILL.md", "independent-evals", "Evaluate AI models with independent grading.")
+        before = self.discover()
         self.write(self.project, ".universal-dev-kit/checks.json", json.dumps({"capabilities": {
             "ai": ["independent-evals", "path:missing-udk-eval-tool"],
         }}))
-        result = self.discover(profile="ai")
-        self.assertEqual([entry["name"] for entry in result["preferred"]], ["independent-evals"])
-        self.assertTrue(any("path:missing-udk-eval-tool" in item and "unavailable" in item for item in result["warnings"]))
-        self.assertEqual(self.discover(profile="unity")["preferred"][0]["id"], UNITY_TEST)
+        after = self.discover()
+        self.assertEqual(after, before)
+        self.assertNotIn("preferred", after)
 
     def test_blank_mcp_config_is_silent_but_malformed_config_warns(self):
         path = self.write(self.home, ".gemini/config/mcp_config.json", "")
@@ -125,7 +125,8 @@ enabled = true
         self.assertEqual(result["backend"], registry.BACKEND)
         self.assertIn("grilling", [item["name"] for item in result["hits"]])
         normalized = registry.normalize_query("Tạo hệ thống nhiệm vụ cho game và phần thưởng")
-        self.assertIn("quest system", normalized)
+        self.assertIn("task quest", normalized)
+        self.assertNotIn("unity", registry.normalize_query("Làm trò chơi nhiệm vụ").casefold())
         self.assertIn("rewards", normalized)
 
     def test_discovery_reports_conflicts_dependencies_and_availability_evidence(self):
@@ -177,10 +178,9 @@ enabled = true
         self.assertNotIn("phantom-scale-flow", [hit["name"] for hit in result["hits"]])
         lifecycle = "superpowers:skills/using-superpowers/SKILL.md"
         self.write(self.project, ".universal-dev-kit/checks.json", json.dumps({"capabilities": {"web": [lifecycle]}}))
-        result = self.search(lifecycle, profile="web")
-        self.assertEqual([item["id"] for item in result["preferred"]], [lifecycle])
-        self.assertNotIn("using-superpowers", [hit["name"] for hit in result["hits"]])
-        self.assertEqual(self.search(UNITY_TEST, profile="unity")["hits"][0]["id"], UNITY_TEST)
+        self.assertNotIn("using-superpowers", [hit["name"] for hit in self.search(lifecycle)["hits"]])
+        unity = self.search("playtest plan", stage="unity", candidates=routes.candidates("unity"))
+        self.assertIn(UNITY_TEST, [hit["id"] for hit in unity["hits"]])
 
 
 if __name__ == "__main__":

@@ -1079,11 +1079,13 @@ class BootstrapTests(Repository):
         empty.mkdir()
         self.assertTrue(bootstrap.detect_checks(empty)["notes"])
 
-    def test_node_runner_defaults_to_pnpm(self):
+    def test_node_runner_comes_from_the_user_or_the_project(self):
         package = self.root / "package.json"
         package.write_text(json.dumps({"scripts": {"test": "vitest"}}))
         runner = lambda: bootstrap.detect_checks(self.root)["commands"][0]["argv"][0]  # noqa: E731
-        self.assertEqual(runner(), "pnpm")
+        unknown = bootstrap.detect_checks(self.root)
+        self.assertEqual(unknown["commands"], [])
+        self.assertTrue(any("config --node-runner" in note for note in unknown["notes"]))
         (self.root / "package-lock.json").write_text("{}")
         self.assertEqual(runner(), "npm")
         package.write_text(json.dumps({"packageManager": "yarn@4.1.0", "scripts": {"test": "vitest"}}))
