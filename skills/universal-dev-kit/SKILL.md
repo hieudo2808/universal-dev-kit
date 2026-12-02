@@ -105,7 +105,8 @@ its technique inside this lifecycle instead.
 
 1. Commit the work: `git add` only your task's files (by name, never `git add -A`, since
    other chats may have changes here), then `git commit`.
-2. `udk verify --task ID`. It refuses uncommitted work; do not pass `--allow-dirty` unless
+2. `udk verify --task ID`. It refuses the task's uncommitted files and lists other
+   uncommitted files; commit any that belong to this task. Do not pass `--allow-dirty` unless
    the user asked. Read the real output. If a check fails in a file another task is
    changing, ask the user instead of fixing or reverting it. Fix your failures and repeat.
 3. `udk complete --task ID`, adding `--accept NAME` for each manual check. Exit code 3

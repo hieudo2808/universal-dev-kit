@@ -291,6 +291,18 @@ class VerifyCommitTests(Repository):
         return subprocess.run([sys.executable, "-B", str(KIT / "devkit.py"), *args], cwd=self.root,
                               capture_output=True, text=True, encoding="utf-8")
 
+    def test_cli_verify_notes_uncommitted_files_of_no_task(self):
+        folder = self.change()
+        workflow.approve(self.root, "task", source="terminal")
+        workflow.hold(self.root, "task", ["app.txt"])
+        (folder / "tasks.md").write_text("- [x] 1.1 Update the app\n", encoding="utf-8")
+        (self.root / "app.txt").write_text("new\n", encoding="utf-8")
+        commit(self.root, "work")
+        (self.root / "mockup.png").write_bytes(b"another chat's output")
+        passed = self.cli("verify")
+        self.assertEqual(passed.returncode, 0, passed.stderr)
+        self.assertIn("not part of this task and not committed: mockup.png", passed.stderr)
+
     def test_cli_verify_requires_committed_work(self):
         folder = self.change()
         workflow.approve(self.root, "task", source="terminal")
@@ -409,6 +421,29 @@ class ChatTaskTests(Repository):
         self.assertIn("This chat's task: CLARIFY task", self.context("C"))  # No ID: the only open task.
         reply = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "prompt": "hi"})
         self.assertIn("This chat's task: CLARIFY task", reply["hookSpecificOutput"]["additionalContext"])
+
+    def test_approval_reaches_the_chats_repository_from_another_folder(self):
+        self.change()
+        self.name("task", "X", host="codex")
+        workflow.request_approval(self.root, "task")
+        elsewhere = self.root.parent / "pinned-by-the-app"
+        elsewhere.mkdir()
+        hooks.handle("codex", "prompt", None, {"cwd": str(elsewhere), "session_id": "X", "prompt": "duyệt"})
+        self.assertEqual(workflow.status(self.root)["approval_source"], "chat")
+
+    def test_command_from_a_grouping_folder_names_the_task_in_its_repository(self):
+        self.change()
+        workspace = self.root.parent
+        command = f"cd {self.root.name} && python devkit.py status --task task"
+        hooks.handle("claude", "pre-tool-use", None, {"cwd": str(workspace), "session_id": "G", "tool_name": "Bash",
+                                                      "tool_input": {"command": command}})
+        self.assertIn("This chat's task: CLARIFY task", self.context("G"))
+        other = self.root.parent / "other"
+        other.mkdir()
+        command = f'python devkit.py status --task task --project "{self.root}"'
+        hooks.handle("claude", "pre-tool-use", None, {"cwd": str(other), "session_id": "P", "tool_name": "Bash",
+                                                      "tool_input": {"command": command}})
+        self.assertIn("This chat's task: CLARIFY task", self.context("P"))
 
     def test_removed_commands_are_gone(self):
         for command in ("takeover", "note", "evidence", "select", "discover", "unpack", "sources"):
@@ -599,6 +634,21 @@ class ParallelTaskTests(Repository):
         self.assertIn("task a (APPROVED, last worked on in a claude chat A)", reason)
         self.assertIn("Ask the user", reason)
         self.assertEqual(hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "B")), {})
+
+    def test_other_chats_output_is_not_this_tasks(self):
+        self.approved("a", "A")
+        hooks.handle("claude", "pre-tool-use", self.root, self.edit("app.txt", "A"))
+        (self.root / "app.txt").write_text("a\n", encoding="utf-8")
+        reports = self.root / "Reports"
+        reports.mkdir()
+        (reports / "mockup.png").write_bytes(b"from another chat's Unity run")
+        self.assertEqual(set(workflow.own_files(self.root, "a")), {"app.txt"})
+        workflow.verify(self.root, task="a")
+        (reports / "later.png").write_bytes(b"more output")
+        self.assertEqual(workflow.status(self.root, task="a")["phase"], "verified")
+        self.assertEqual(workflow.complete(self.root, task="a")["phase"], "done")
+        (reports / "after-done.png").write_bytes(b"still more")
+        self.assertEqual(workflow.status(self.root, task="a")["phase"], "done")
 
     def test_verification_covers_only_the_task_files(self):
         self.approved("a", "A")

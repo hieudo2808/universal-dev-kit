@@ -42,6 +42,7 @@ PROMPT_FIELDS = ("prompt", "lastUserInput", "userInput", "userMessage")
 SESSION_FIELDS = ("session_id", "sessionId", "conversationId")
 DEVKIT_COMMAND = re.compile(r"devkit\.py[\"']?\s+([a-z][a-z-]*)((?:\s+[^;&|\n]*)?)")
 TASK_OPTION = re.compile(r"--task[=\s]+[\"']?([A-Za-z0-9][A-Za-z0-9_-]*)")
+PROJECT_OPTION = re.compile(r"--project[=\s]+(?:\"([^\"]+)\"|'([^']+)'|(\S+))")
 POSITIONAL_TASK = {"start", "approve", "request-approval", "self-approve", "cancel"}
 WORKFLOW_COMMANDS = {"status", "validate", "approve", "request-approval", "self-approve", "baseline", "verify",
                      "complete", "archive", "cancel"}
@@ -207,7 +208,11 @@ def _watched(payload: dict, root: Path | None) -> list[Path]:
     """Folders whose changes this turn are checked: the workspace places plus every repository
     the chat touched this turn through an edit tool or a shell working folder."""
     places = _workspace_places(payload, root)
-    return places + [item for item in _touched(session_of(payload)) if item not in places]
+    session = session_of(payload)
+    for item in [*_touched(session), *_chat_repositories(session)]:
+        if item not in places:
+            places.append(item)
+    return places
 
 
 def _working_folder(host: str, payload: dict) -> Path | None:
@@ -279,6 +284,31 @@ def _remember_task(place: Path, session: str | None, task: str) -> None:
         path.write_text(json.dumps(value), encoding="utf-8")
     except OSError:
         pass
+
+
+def _task_open(place: Path, task: str) -> bool:
+    try:
+        return (place / ".git").exists() and (workflow._base(place) / "tasks" / f"{task}.json").is_file()
+    except (WorkflowError, OSError):
+        return False
+
+
+def _chat_repositories(session: str | None) -> list[Path]:
+    """Repositories where this chat's remembered task is still open, wherever the app says the chat is."""
+    if not session:
+        return []
+    try:
+        value = json.loads(_chat_file(session).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(value, dict):
+        return []
+    found = []
+    for folder, task in value.items():
+        place = Path(folder)
+        if isinstance(task, str) and _task_open(place, task):
+            found.append(place)
+    return found
 
 
 def _own_task(place: Path, session: str | None, tasks: list[dict] | None = None) -> dict | None:
@@ -549,8 +579,8 @@ def _outside_protected(path: Path, root: Path | None) -> bool:
 # Events
 
 
-def _devkit_calls(command: str) -> list[tuple[str, str | None]]:
-    """(subcommand, task ID) for every devkit.py call in a shell command."""
+def _devkit_calls(command: str) -> list[tuple[str, str | None, Path | None]]:
+    """(subcommand, task ID, --project folder) for every devkit.py call in a shell command."""
     calls = []
     for name, rest in DEVKIT_COMMAND.findall(command):
         task = None
@@ -560,8 +590,19 @@ def _devkit_calls(command: str) -> list[tuple[str, str | None]]:
         elif name in POSITIONAL_TASK:
             words = [word.strip("\"'") for word in rest.split() if not word.startswith("-")]
             task = words[0] if words else None
-        calls.append((name, task))
+        project = PROJECT_OPTION.search(rest)
+        folder = next((group for group in project.groups() if group), None) if project else None
+        calls.append((name, task, Path(folder) if folder else None))
     return calls
+
+
+def _task_repository(task: str, candidates: list[Path | None]) -> Path | None:
+    """The first candidate repository where ``task`` is open."""
+    for candidate in candidates:
+        place = repository(candidate) if candidate else None
+        if place is not None and _task_open(place, task):
+            return place
+    return None
 
 
 def _pre_shell(host: str, root: Path | None, payload: dict, command: str) -> dict:
@@ -569,15 +610,22 @@ def _pre_shell(host: str, root: Path | None, payload: dict, command: str) -> dic
     folder = _working_folder(host, payload)
     root = (repository(folder) if folder else None) or root
     session = session_of(payload)
-    if root is None:
-        return _no_objection(host)
-    for name, task in _devkit_calls(command):
-        if task is None and name in WORKFLOW_COMMANDS:  # Without an ID a command acts on the only open task.
-            unfinished = [item for item in _tasks(root) if item["phase"] != "done"]
-            task = unfinished[0]["task"] if len(unfinished) == 1 else None
-        if task and workflow.TASK_ID.fullmatch(task):
-            _remember_task(root, session, task)
-            workflow.note_chat(root, task, host, session)
+    for name, task, project in _devkit_calls(command):
+        here = (repository(project) if project else None) or root
+        if task is None and name in WORKFLOW_COMMANDS and here is not None:
+            unfinished = [item for item in _tasks(here) if item["phase"] != "done"]
+            task = unfinished[0]["task"] if len(unfinished) == 1 else None  # No ID: the only open task.
+        if not task or not workflow.TASK_ID.fullmatch(task):
+            continue
+        # The command may run in another repository than the app's folder (cd, --project, a grouping folder).
+        workspace = _context(payload, Path.cwd())
+        place = _task_repository(task, [here, *_touched(session), *_chat_repositories(session),
+                                        *bootstrap.child_repositories(workspace)]) or here
+        if name == "start" and place is None:
+            continue
+        if place is not None:
+            _remember_task(place, session, task)
+            workflow.note_chat(place, task, host, session)
     return _no_objection(host)
 
 

@@ -87,15 +87,22 @@ Khi có hơn một task, lệnh cần `--task ID`; thiếu thì `status` liệt 
 - **Task của một chat.** Hook nhớ, cho từng chat, task mà chat đó gọi tên gần nhất trong
   một lệnh devkit (lệnh không ghi ID thì là task duy nhất đang mở). Chat chưa gọi tên task
   nào thì chưa có task; app không gửi ID chat thì dùng task duy nhất đang mở. Muốn tiếp tục
-  một task ở chat mới, chạy bất kỳ lệnh nào với `--task ID`.
+  một task ở chat mới, chạy bất kỳ lệnh nào với `--task ID`. Task được nhớ ở repo nơi nó đang
+  mở, kể cả khi lệnh chạy qua `cd`, `--project` hay từ thư mục gộp nhiều repo, và repo đó
+  được theo dõi cả khi app báo chat đang ở thư mục khác (ví dụ thread Codex bị gắn vào một
+  worktree). Vì vậy lời duyệt trong chat luôn tới được task của chat.
 - **Danh tính là thông tin.** `status`, lời nhắc của hook và thông báo giữ lại ghi task
   nào, app nào và chat nào làm gần nhất, để dễ xử lý xung đột. Không quy tắc nào cho phép
   hay chặn dựa trên đó.
 - **Không chặn nhau.** Chat khác vẫn mở task riêng, sửa file và duyệt task của nó. `start`
   không bao giờ đổi nhánh. Người dùng hỏi việc khác thì mở task mới; task đang mở vẫn để đó.
-- **File của task.** File đổi từ lúc task bắt đầu, trừ file workflow, file không đổi so với
-  lúc bắt đầu, và file chỉ task khác giữ. `verify`, độ mới của receipt và kiểm tra commit
-  chỉ xét các file này. File mà cả hai task cùng sửa là file của cả hai.
+- **File của task.** Khi task đã giữ file (chat của nó sửa bằng công cụ sửa file, hoặc file
+  đổi trong lượt của chat đó khi task đã duyệt), file của task là các file nó giữ và đã đổi
+  từ lúc bắt đầu. Task chưa giữ file nào thì tính mọi file đổi từ lúc bắt đầu, trừ file
+  workflow, file không đổi và file chỉ task khác giữ. `verify`, độ mới của receipt và kiểm
+  tra commit chỉ xét các file này, nên file chat khác tạo qua Unity hay shell không làm task
+  này mất `VERIFIED`. File mà cả hai task cùng sửa là file của cả hai. Task giữ file tới khi
+  `archive` hay `cancel`.
 - **Giữ lại một lần.** Sửa file trong task đã duyệt thì task giữ file đó tới khi kết thúc.
   Lần đầu chat khác sửa file mà task khác vừa chạm trong 30 phút, hook giữ lại một lần, nói
   task nào và chat nào, và bảo agent hỏi người dùng. Sửa lại trong 10 phút thì được.
@@ -122,7 +129,7 @@ code tuỳ ý với quyền người dùng.
 ## Verify, hoàn tất, archive
 
 `verify` ở CLI từ chối khi file của task còn thay đổi chưa commit, vì thứ được bàn giao là
-code đã commit. `--allow-dirty` chỉ dùng khi người dùng yêu cầu. Task research và review
+code đã commit. File chưa commit khác chỉ được liệt kê để agent xem có phải của task không. `--allow-dirty` chỉ dùng khi người dùng yêu cầu. Task research và review
 không bị áp dụng. `verify` lưu commit, fingerprint, lệnh đã chạy và đường dẫn log; một
 commit mới làm receipt cũ hết hiệu lực. `verify --json` ghi kết quả trên stdout và log trên
 stderr.

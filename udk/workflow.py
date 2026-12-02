@@ -535,7 +535,9 @@ def task_files(root: Path, state: dict) -> dict[str, str]:
     starting = state.get("baseline_files", {})
     # Files dirty at the start count once they change, even back to the committed content.
     names = {os.fsdecode(name) for name in raw.split(b"\0") if name} | set(starting)
-    mine = holds(root, state["task"])  # A file both tasks hold stays with each of them.
+    mine = holds(root, state["task"])
+    if mine:  # Files its chat edited or changed: other chats' output never counts for this task.
+        names &= set(mine)
     others = {name: holder for name, holder in held_by_others(root, state["task"]).items() if name not in mine}
     result = {}
     for name in sorted(names):
@@ -962,6 +964,5 @@ def complete(root: Path, attestations: tuple[str, ...] = (), *, expected: str | 
         if current["phase"] == "done":
             return current
         state["complete"] = {"receipt": state["verification"]["id"], "manual": sorted(set(attestations))}
-        _write_state(path, state)
-        _release_holds(root, state["task"])
+        _write_state(path, state)  # Holds stay until archive or cancel, so the done receipt stays current.
         return _describe(root, state)

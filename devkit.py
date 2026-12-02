@@ -214,12 +214,17 @@ def _require_committed(project: Path, task: str | None) -> None:
     own = workflow.own_files(project, task)
     output = subprocess.run(["git", "-C", str(project), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
                             capture_output=True, check=True).stdout
-    names = [os.fsdecode(entry[3:]) for entry in output.split(b"\0") if len(entry) > 3]
-    names = [name for name in names if name in own]
+    changed = [os.fsdecode(entry[3:]) for entry in output.split(b"\0") if len(entry) > 3]
+    names = [name for name in changed if name in own]
     if names:
         shown = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
         raise workflow.WorkflowError(f"Commit the task's work before verify (git add those files, then git commit): "
                                      f"{shown}. Use --allow-dirty only if the user asked to verify uncommitted changes.")
+    other = [name for name in changed if not name.startswith(("openspec/", "fast-track/", ".universal-dev-kit/"))]
+    if other:
+        shown = ", ".join(other[:8]) + (" ..." if len(other) > 8 else "")
+        print(f"Universal Dev Kit: not part of this task and not committed: {shown}. If any belongs to this task, "
+              "commit it and verify again.", file=sys.stderr)
 
 
 def _start_project(args: argparse.Namespace) -> tuple[Path, list[str]]:
