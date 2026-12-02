@@ -50,7 +50,9 @@ against one fewer out-of-scope edit) is the user's call.
 ## Hosts
 
 - `codex` (default): `codex exec --json` with the user's own Codex config, in a
-  `workspace-write` sandbox that may also write `~/.universal-dev-kit`, approvals `never`.
+  `workspace-write` sandbox that may also write `~/.universal-dev-kit` and the run
+  repository's own `.git` (workspace-write keeps `.git` read-only, which stops both UDK and
+  the agent from committing), approvals `never`.
   Later turns use `codex exec resume`.
 - `claude`: `claude -p --output-format stream-json`, edits accepted, shell limited to
   `python` and `git`. The Claude CLI bundled with the desktop app is not logged in on its

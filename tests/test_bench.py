@@ -129,6 +129,11 @@ class BenchTests(unittest.TestCase):
             self.assertIn("not found", bench.CodexHost(None).unavailable())
         self.assertIn("could not run", bench.CodexHost(str(self.parent / "missing.exe")).unavailable())
 
+    def test_codex_sandbox_lets_the_run_repository_commit(self):
+        config = " ".join(bench.CodexHost("codex")._config(self.parent / "repo"))
+        self.assertIn('sandbox_mode="workspace-write"', config)
+        self.assertIn((self.parent / "repo" / ".git").as_posix(), config)
+
     def test_host_event_parsing(self):
         codex = "\n".join(json.dumps(event) for event in (
             {"type": "thread.started", "thread_id": "T1"},

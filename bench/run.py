@@ -236,20 +236,22 @@ class CodexHost(CliHost):
             return "Codex is not logged in. Run `codex login` first."
         return None
 
-    def _config(self) -> list[str]:
+    def _config(self, repo: Path) -> list[str]:
+        # workspace-write keeps .git read-only; UDK and the agent both commit, so the run's own .git is
+        # added back. Nothing outside the run repository and UDK's home becomes writable.
         home = os.environ.get("UDK_HOME") or str(Path.home() / ".universal-dev-kit")
-        roots = json.dumps([home])
+        roots = json.dumps([home, (repo / ".git").as_posix()])
         return ["-c", 'sandbox_mode="workspace-write"', "-c", f"sandbox_workspace_write.writable_roots={roots}",
                 "-c", 'approval_policy="never"']
 
     def start(self, repo: Path, prompt: str) -> Turn:
-        return self._run([self.cli, "exec", "--json", "--skip-git-repo-check", "-C", str(repo), *self._config(),
+        return self._run([self.cli, "exec", "--json", "--skip-git-repo-check", "-C", str(repo), *self._config(repo),
                           *self.extra, prompt], repo)
 
     def reply(self, repo: Path, session: str | None, text: str) -> Turn:
         if not session:
             return Turn(error="no Codex session to resume")
-        turn = self._run([self.cli, "exec", "resume", "--json", *self._config(),
+        turn = self._run([self.cli, "exec", "resume", "--json", *self._config(repo),
                           *self.extra, session, text], repo)
         turn.session = turn.session or session
         return turn
