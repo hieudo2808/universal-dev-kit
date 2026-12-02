@@ -155,6 +155,13 @@ class NativeFlowTests(unittest.TestCase):
                     "cwd": str(self.root), "workspacePaths": [str(self.root)], "invocationNum": 0})
                 self.assertIn("Universal Dev Kit", json.dumps(reply))
         self.assertIn("grilling", self.run_kit("route", "clarify").stdout)
+        skill = self.root / ".agents/skills/level-design/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: level-design\ndescription: Level design.\n---\n", encoding="utf-8")
+        design = self.run_kit("route", "design", "--project", str(self.root)).stdout
+        self.assertIn("brainstorming", design)
+        self.assertIn("Installed role skills:\nproject-shared\tlevel-design/SKILL.md", design)
+        self.assertNotIn("Installed role skills:", self.run_kit("route", "plan").stdout)
         if shutil.which("node"):
             # An empty home folder, so skills the user installed cannot shadow the bundled one.
             home = {"HOME": str(self.home), "USERPROFILE": str(self.home)}

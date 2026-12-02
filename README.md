@@ -139,7 +139,9 @@ python devkit.py search "grilling requirement decisions" --stage clarify
 python devkit.py read-skill matt-pocock:skills/productivity/grilling/SKILL.md
 ~~~
 
-Mọi guide trong `route` đều tìm được bằng `search`. Nguồn bundled: superpowers,
+Mọi guide trong `route` đều tìm được bằng `search`. Sau các guide, `route` liệt kê
+thêm skill vai trò đã cài cho bước đó (ví dụ `level-design` ở `design`,
+`game-qa-tester` ở `review`), ưu tiên bản trong dự án hơn bản ở thư mục user. Nguồn bundled: superpowers,
 matt-pocock skills, ponytail, OpenSpec (schemas, docs), BMad Game Dev (QA và
 playtest cho Unity), SkillRouter (engine tìm kiếm). Xem
 [pin và SHA-256](sources.lock.json), [giấy phép](THIRD_PARTY_NOTICES.md),

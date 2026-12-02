@@ -131,6 +131,7 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("doctor", help="Show local runtimes, verify bundled sources and test the installed hooks.")
     route = commands.add_parser("route", help="Bundled guides for a workflow stage.")
     route.add_argument("stage", choices=routes.ROUTES)
+    route.add_argument("--project", type=Path)
     search = commands.add_parser("search", help="Rank bundled and local skills for a query.")
     search.add_argument("query")
     search.add_argument("--stage", choices=routes.ROUTES)
@@ -408,6 +409,15 @@ def main() -> int:
             print(description)
             for source, path in guides:
                 print(f"{source}\t{path}")
+            try:
+                target = _project(args.project)
+            except workflow.NoRepository:
+                target = (args.project or Path.cwd()).resolve()
+            roles = registry.installed_skills(KIT, target, routes.ROLE_SKILLS[args.stage])
+            if roles:
+                print("Installed role skills:")
+                for item in roles:
+                    print(f"{item['source']}\t{item['relative']}")
     except Pending as pending:
         if getattr(args, "json", False):
             _json({"pending": str(pending)})
