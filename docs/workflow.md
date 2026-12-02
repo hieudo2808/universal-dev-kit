@@ -67,8 +67,10 @@ người dùng. Hook `UserPromptSubmit` đọc tin nhắn người dùng gõ:
   `tiến hành`, `làm theo đề xuất`, `approve`, `yes`, `lgtm`, `accept`, `confirm`), vài từ
   đệm và có thể kèm mã ngắn: approval được ghi với nguồn `chat`, ký bằng khoá ở
   `~/.universal-dev-kit/secret`. Không có dấu hỏi, tối đa 80 ký tự; mã kèm theo phải đúng.
-- Lời duyệt áp cho yêu cầu đang chờ của task mà chat đó đang làm. Chat chưa làm task nào
-  thì chỉ được tính khi repo có đúng một yêu cầu đang chờ.
+- Lời duyệt kèm mã áp cho đúng yêu cầu có mã đó. Không kèm mã thì áp cho yêu cầu đang chờ
+  của task mà chat đó đang làm; chat chưa làm task nào thì chỉ được tính khi repo có đúng một
+  yêu cầu đang chờ. Lời duyệt không áp được vào đâu thì hook báo cho agent kèm danh sách
+  task và mã đang chờ, để agent nhờ người dùng gõ lại kèm mã.
 - Tin nhắn khác, kể cả câu hỏi hay "mình sẽ duyệt sau": yêu cầu vẫn chờ.
 - Gói thay đổi sau khi trình bày: approval không được ghi.
 - Ghi chú do app chèn vào tin nhắn (khối `<system-reminder>`) bị bỏ trước khi so khớp.
@@ -84,8 +86,9 @@ Track rủi ro `low`; người dùng vẫn có thể duyệt lại qua `request-
 Một repo có thể mở nhiều task, mỗi task lưu ở `.git/universal-dev-kit/tasks/<task>.json`.
 Khi có hơn một task, lệnh cần `--task ID`; thiếu thì `status` liệt kê các task.
 
-- **Task của một chat.** Hook nhớ, cho từng chat, task mà chat đó gọi tên gần nhất trong
-  một lệnh devkit (lệnh không ghi ID thì là task duy nhất đang mở). Chat chưa gọi tên task
+- **Task của một chat.** Hook nhớ, cho từng chat, các task chat đó gọi tên trong lệnh devkit
+  (lệnh không ghi ID thì là task duy nhất đang mở), và lấy task gọi tên gần nhất còn mở và
+  chưa xong. Đóng hay archive task cũ sau khi đã mở task mới không làm chat mất task mới. Chat chưa gọi tên task
   nào thì chưa có task; app không gửi ID chat thì dùng task duy nhất đang mở. Muốn tiếp tục
   một task ở chat mới, chạy bất kỳ lệnh nào với `--task ID`. Task được nhớ ở repo nơi nó đang
   mở, kể cả khi lệnh chạy qua `cd`, `--project` hay từ thư mục gộp nhiều repo, và repo đó

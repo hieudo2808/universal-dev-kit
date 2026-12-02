@@ -445,6 +445,40 @@ class ChatTaskTests(Repository):
                                                       "tool_input": {"command": command}})
         self.assertIn("This chat's task: CLARIFY task", self.context("P"))
 
+    def say(self, session, text):
+        reply = hooks.handle("claude", "prompt", self.root, {"cwd": str(self.root), "session_id": session, "prompt": text})
+        return reply["hookSpecificOutput"]["additionalContext"]
+
+    def test_finishing_an_old_task_keeps_the_chat_on_its_open_task(self):
+        old = self.change("a")
+        workflow.approve(self.root, "a", source="terminal")
+        (old / "tasks.md").write_text("- [x] 1.1 Update the app\n", encoding="utf-8")
+        workflow.verify(self.root, task="a", log_output=io.StringIO())
+        workflow.complete(self.root, task="a")
+        self.change("b")
+        for command in ("start b", "complete --task a", "archive --task a"):
+            hooks.handle("claude", "pre-tool-use", self.root, self.shell(f"python devkit.py {command}", "A"))
+        self.assertIn("This chat's task: CLARIFY b", self.context("A"))
+        archive.archive(self.root, "a")
+        self.assertIn("This chat's task: CLARIFY b", self.context("A"))
+
+    def test_a_reply_with_a_code_approves_that_request(self):
+        self.change("a")
+        self.change("b")
+        codes = {task: workflow.request_approval(self.root, task)["pending_request"]["code"] for task in ("a", "b")}
+        self.say("nobody", f"duyệt {codes['b']}")
+        self.assertEqual([workflow.status(self.root, task=t)["phase"] for t in ("a", "b")], ["clarify", "approved"])
+
+    def test_an_approval_that_is_not_applied_is_reported(self):
+        self.change("a")
+        self.change("b")
+        codes = [workflow.request_approval(self.root, task)["pending_request"]["code"] for task in ("a", "b")]
+        context = self.say("nobody", "duyệt")
+        self.assertIn("approval was not applied", context)
+        for code in codes:
+            self.assertIn(code, context)
+        self.assertNotIn("approval was not applied", self.say("nobody", "chưa, để mai"))
+
     def test_removed_commands_are_gone(self):
         for command in ("takeover", "note", "evidence", "select", "discover", "unpack", "sources"):
             result = subprocess.run([sys.executable, "-B", str(KIT / "devkit.py"), command, "x"], cwd=self.root,

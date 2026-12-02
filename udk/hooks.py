@@ -270,15 +270,28 @@ def _chat_file(session: str | None) -> Path:
     return consent.home() / "chats" / f"{key}.json"
 
 
-def _remember_task(place: Path, session: str | None, task: str) -> None:
-    """The task this chat named last in a devkit command, per repository."""
-    path = _chat_file(session)
+def _named(session: str | None) -> dict[str, list[str]]:
+    """Per repository, the tasks this chat named in devkit commands, oldest first."""
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-        value = value if isinstance(value, dict) else {}
+        value = json.loads(_chat_file(session).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        value = {}
-    value[str(place.resolve())] = task
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    named = {}
+    for folder, tasks in value.items():
+        tasks = [tasks] if isinstance(tasks, str) else tasks  # One task per repository before.
+        if isinstance(tasks, list):
+            named[folder] = [task for task in tasks if isinstance(task, str)]
+    return named
+
+
+def _remember_task(place: Path, session: str | None, task: str) -> None:
+    """Record that this chat named ``task`` in a devkit command in this repository."""
+    path = _chat_file(session)
+    value = _named(session)
+    key = str(place.resolve())
+    value[key] = [*(item for item in value.get(key, []) if item != task), task][-10:]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(value), encoding="utf-8")
@@ -297,33 +310,26 @@ def _chat_repositories(session: str | None) -> list[Path]:
     """Repositories where this chat's remembered task is still open, wherever the app says the chat is."""
     if not session:
         return []
-    try:
-        value = json.loads(_chat_file(session).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(value, dict):
-        return []
     found = []
-    for folder, task in value.items():
+    for folder, tasks in _named(session).items():
         place = Path(folder)
-        if isinstance(task, str) and _task_open(place, task):
+        if any(_task_open(place, task) for task in tasks):
             found.append(place)
     return found
 
 
 def _own_task(place: Path, session: str | None, tasks: list[dict] | None = None) -> dict | None:
-    """The task this chat works on in ``place``: the one it named last in a devkit command. A chat
-    that named none has no task, except in an app that sends no chat ID, where the only open task is
-    used. It guides the chat and routes its approvals; it never blocks another chat."""
+    """The task this chat works on in ``place``: of the tasks it named in devkit commands, the latest
+    that is still open and not done (else the latest still open). A chat that named none has no
+    task, except in an app that sends no chat ID, where the only open task is used. It guides the
+    chat and routes its approvals; it never blocks another chat."""
     tasks = _tasks(place) if tasks is None else tasks
     if not session:
         unfinished = [item for item in tasks if item["phase"] != "done"]
         return unfinished[0] if len(unfinished) == 1 else None
-    try:
-        named = json.loads(_chat_file(session).read_text(encoding="utf-8")).get(str(place.resolve()))
-    except (OSError, ValueError, AttributeError):
-        named = None
-    return next((item for item in tasks if item["task"] == named), None)
+    by_name = {item["task"]: item for item in tasks}
+    named = [by_name[name] for name in reversed(_named(session).get(str(place.resolve()), [])) if name in by_name]
+    return next((item for item in named if item["phase"] != "done"), named[0] if named else None)
 
 
 def _state(place: Path, session: str | None = None) -> dict:
@@ -829,6 +835,21 @@ def _grant_message(result: dict | None) -> str | None:
             "Treat the message as feedback: answer it, or revise and request approval again. Do not proceed.")
 
 
+def _unapplied_message(place: Path, own: dict | None) -> str | None:
+    """The user approved, but no request was this chat's: say so instead of dropping it silently."""
+    try:
+        pending = workflow.pending_requests(place)
+    except (WorkflowError, OSError):
+        return None
+    if not pending:
+        return None
+    listing = ", ".join(f"{item['task']} (code {item['code']})" for item in pending[:6])
+    reason = (f"this chat's task {own['task']} has no pending request" if own else
+              "this chat has no task here and more than one request is pending")
+    return (f"UDK: the user's approval was not applied in {place.name}: {reason}. Pending: {listing}. Ask the "
+            "user to reply with the approval words and the code of the request they mean.")
+
+
 def user_message(host: str, payload: dict) -> str | None:
     """The user's own text for this turn, or None when the host did not send it."""
     if host == "antigravity" and payload.get("invocationNum", 0) != 0:
@@ -862,6 +883,10 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
                 message = None
             if message:
                 messages.append(message)
+            elif consent.affirmative(text):
+                message = _unapplied_message(place, own)
+                if message:
+                    messages.append(message)
     messages.append(_guidance(root, host, session, payload))
     return _context_reply(host, "prompt", " ".join(messages))
 

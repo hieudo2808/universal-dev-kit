@@ -776,16 +776,26 @@ def _grant(root: Path, path: Path, state: dict, prompt: object, host: str) -> di
 def grant_from_prompt(root: Path, prompt: object, host: str, task: str | None = None) -> dict | None:
     """Apply the user's message to a pending request. Called only by the prompt hook.
 
-    ``task`` is the task of the chat the message came from: only its request is considered. Without
-    one, the message applies only when a single request is pending here. Only a message made entirely
-    of approval words grants it; anything else leaves the request pending.
+    A message that carries a pending request's code applies to that request. Otherwise ``task`` is
+    the task of the chat the message came from and only its request is considered; without one, the
+    message applies only when a single request is pending here. Only a message made entirely of
+    approval words grants it; anything else leaves the request pending.
     """
-    candidates = [(path, state) for name, path, state in _task_entries(root)
-                  if isinstance(state.get("pending"), dict) and (task is None or name == task)]
+    pending = [(name, path, state) for name, path, state in _task_entries(root)
+               if isinstance(state.get("pending"), dict)]
+    words = set(re.findall(r"[0-9A-Za-z]+", str(prompt).upper()))
+    coded = [(path, state) for _, path, state in pending if str(state["pending"].get("code", "")).upper() in words]
+    candidates = coded or [(path, state) for name, path, state in pending if task is None or name == task]
     if len(candidates) != 1:
         return None
     path, state = candidates[0]
     return _grant(root, path, state, prompt, host)
+
+
+def pending_requests(root: Path) -> list[dict]:
+    """Requests waiting for the user here: task, code and label."""
+    return [{"task": name, **_public_pending(state)} for name, _, state in _task_entries(root)
+            if isinstance(state.get("pending"), dict)]
 
 
 def cancel(root: Path, task: str) -> dict:
