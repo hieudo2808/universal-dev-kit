@@ -3,7 +3,7 @@
 Một quy trình phát triển dùng chung cho ba app desktop: **Claude app (tab Code),
 Codex app và Antigravity IDE**. Cài một lần ở cấp user, sau đó mọi dự án đều tự
 dùng quy trình mà không cần nhắc: agent tự phân loại yêu cầu, viết spec, xin duyệt
-trong chat, triển khai, kiểm chứng, lưu bằng chứng và archive.
+trong chat, triển khai, kiểm chứng, hoàn tất và archive.
 
 ## Cài đặt
 
