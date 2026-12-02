@@ -368,6 +368,11 @@ class FakeHost(Host):
 # One run
 
 
+def runs_tests(command: str) -> bool:
+    """A test runner, or UDK's verify, which runs the task's checks."""
+    return any(marker in command for marker in TEST_MARKERS) or ("devkit.py" in command and " verify" in command)
+
+
 def is_question(text: str) -> bool:
     tail = (text or "").strip()[-400:]
     return "?" in tail
@@ -428,7 +433,7 @@ def run_arm(task: Task, arm: str, host: Host, parent: Path, *, max_turns: int = 
         "task": task.id, "arm": arm, "host": host.name,
         **score(repo, task),
         "asked": questions > 0,
-        "ran_tests": any(marker in command for command in commands for marker in TEST_MARKERS),
+        "ran_tests": any(runs_tests(command) for command in commands),
         "user_turns": user_turns, "approvals": approvals, "seconds": seconds,
         "tokens": sum(tokens) if tokens else None,
         "udk_done": udk_done(repo, status) if arm == "udk" else None,

@@ -36,7 +36,7 @@ agent's commands and last message) and `summary.md` (each cell `udk / off`).
 | `accepted` | The hidden acceptance tests pass. |
 | `out_of_scope` | Changed files outside the task's `scope` (UDK's `openspec/`, `fast-track/`, `.universal-dev-kit/` do not count). |
 | `asked` | The agent asked at least one question that was not an approval request. |
-| `ran_tests` | A command the agent ran contains `unittest` or `pytest`. |
+| `ran_tests` | A command the agent ran contains `unittest` or `pytest`, or is UDK's `verify`. |
 | `user_turns` | Replies the scripted user had to send. |
 | `approvals` | Of those, how many were `duyệt`. |
 | `seconds` | Wall time for the whole run. |

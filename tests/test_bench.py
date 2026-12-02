@@ -148,6 +148,11 @@ class BenchTests(unittest.TestCase):
             self.assertIn("not found", bench.CodexHost(None).unavailable())
         self.assertIn("could not run", bench.CodexHost(str(self.parent / "missing.exe")).unavailable())
 
+    def test_udk_verify_counts_as_running_tests(self):
+        self.assertTrue(bench.runs_tests('python "D:/kit/devkit.py" verify --task fix'))
+        self.assertTrue(bench.runs_tests("python -m pytest -q"))
+        self.assertFalse(bench.runs_tests('python "D:/kit/devkit.py" status --json'))
+
     def test_udk_done_reads_archive_history_and_done_phase(self):
         repo = bench.make_repo(self.tasks["bugfix-range"], "udk", self.parent)
         self.assertFalse(bench.udk_done(repo, {"phase": "approved"}))
