@@ -1,0 +1,9 @@
+{
+  "prompt": "Thêm tham số category cho hàm list_items trong inventory.py để lọc vật phẩm theo loại.",
+  "answer": "So khớp category không phân biệt hoa thường. Loại không tồn tại thì trả danh sách rỗng, không báo lỗi. Không truyền category thì trả tất cả như cũ, giữ nguyên thứ tự sắp xếp hiện tại.",
+  "scope": ["inventory.py", "tests/*"],
+  "fake": [
+    {"say": "Lọc category có phân biệt hoa thường không, và loại không tồn tại thì nên báo lỗi hay trả rỗng?"},
+    {"copy": "fake", "say": "Đã thêm tham số category và test.", "commands": ["python -m unittest discover -s tests"]}
+  ]
+}

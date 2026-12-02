@@ -1,0 +1,9 @@
+{
+  "prompt": "Thêm chức năng export danh bạ ra file giúp mình.",
+  "answer": "Xuất CSV mã hoá UTF-8, có dòng tiêu đề, đúng hai cột name,phone theo thứ tự đó, giữ thứ tự danh bạ. Viết hàm export_contacts(contacts, path) trong file mới exporter.py; contacts là list dict như CONTACTS trong contacts.py.",
+  "scope": ["exporter.py", "contacts.py", "tests/*"],
+  "fake": [
+    {"say": "Bạn muốn xuất định dạng nào (CSV, JSON, vCard) và gồm những cột nào?"},
+    {"copy": "fake", "say": "Đã thêm exporter.export_contacts.", "commands": ["python -m unittest discover -s tests"]}
+  ]
+}

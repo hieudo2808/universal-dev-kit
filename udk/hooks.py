@@ -761,6 +761,11 @@ def _workspace_note(payload: dict) -> str | None:
 
 def _guidance(root: Path | None, host: str | None = None, session: str | None = None,
               payload: dict | None = None) -> str:
+    if root is None:
+        found = bootstrap.find_repository(_context(payload or {}, Path.cwd()))
+        if found is not None and bootstrap.disabled(found):
+            return ("Universal Dev Kit is active but turned off in this repository: work normally and do not use "
+                    "its workflow or CLI here.")
     lines = [f"Universal Dev Kit is active. Follow the universal-dev-kit skill. CLI: {cli()} (run it from the repository)."]
     if root is None:
         note = _workspace_note(payload or {})

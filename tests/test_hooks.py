@@ -101,6 +101,19 @@ class HookTests(unittest.TestCase):
         self.assertEqual(hooks.handle("antigravity", "prompt", self.root, {**payload, "invocationNum": 1}), {})
         self.assertEqual([item.name for item in self.root.iterdir()], [".git"])
 
+    def test_turned_off_repository_is_announced_and_enabled_one_is_not(self):
+        payload = {"cwd": str(self.root), "prompt": "hello"}
+        enabled = hooks.handle("claude", "prompt", hooks.repository(self.root), payload)
+        self.assertIn("Universal Dev Kit is active. Follow the universal-dev-kit skill.",
+                      enabled["hookSpecificOutput"]["additionalContext"])
+        (self.root / ".udk-off").write_text("", encoding="utf-8")
+        self.assertIsNone(hooks.repository(self.root))
+        for event in ("prompt", "session-start"):
+            with self.subTest(event=event):
+                text = hooks.handle("claude", event, None, payload)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("turned off in this repository", text)
+                self.assertNotIn("Follow the universal-dev-kit skill", text)
+
 
 if __name__ == "__main__":
     unittest.main()

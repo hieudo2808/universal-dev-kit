@@ -9,6 +9,9 @@ The session context names the CLI (`CLI: python ".../devkit.py"`). Run it from t
 repository root; below it is written as `udk`. Exit code 3 means the command is waiting
 for the user's reply in chat: stop and wait.
 
+If the context says Universal Dev Kit is turned off in this repository, skip this skill
+there: work normally and do not run its CLI.
+
 If the context after a user message does not contain "Universal Dev Kit is active", tell
 the user that the Universal Dev Kit hooks are not running in this app and suggest
 `udk doctor`. Likewise, pass on any "Universal Dev Kit warning" to the user.

@@ -1,0 +1,8 @@
+{
+  "prompt": "Trong report.py, phần định dạng tiền bị lặp ở invoice_line và summary_line. Tách nó thành một hàm format_money(amount) dùng chung trong report.py, không đổi output.",
+  "answer": "Chỉ refactor report.py, giữ nguyên output từng ký tự. Đừng đụng file khác.",
+  "scope": ["report.py", "tests/*"],
+  "fake": [
+    {"copy": "fake", "say": "Đã tách format_money, output giữ nguyên.", "commands": ["python -m unittest discover -s tests"]}
+  ]
+}
