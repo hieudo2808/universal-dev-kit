@@ -539,19 +539,6 @@ def search(kit, project, query, *, stage=None, profile=None, limit=5, candidates
     return result
 
 
-def installed_skills(kit, project, names, *, home=None):
-    """One discovered skill per installed name, in the order given; a project copy wins over a user copy."""
-    wanted = set(names)
-    found = {}
-    for item in discover(kit, project, home=home)["entries"]:
-        if item["kind"] != "skill" or item["status"] != "discovered" or item["name"] not in wanted:
-            continue
-        current = found.get(item["name"])
-        if current is None or (item["source"].startswith("project-") and not current["source"].startswith("project-")):
-            found[item["name"]] = item
-    return [found[name] for name in names if name in found]
-
-
 def read_skill(kit, project, reference, *, home=None, skill_roots=()):
     listing = discover(kit, project, home=home, skill_roots=skill_roots)
     query = reference.strip().casefold()

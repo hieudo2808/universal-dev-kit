@@ -69,21 +69,6 @@ ROUTES = {
 }
 
 
-# Role skills a project or user may have installed (for example the game studio
-# roles). `route` lists the ones actually installed after the bundled guides.
-ROLE_SKILLS = {
-    "clarify": ("game-qa-tester",),
-    "design": ("level-design", "unity-engine-specialist", "netcode-programmer"),
-    "plan": (),
-    "implement": ("gameplay-programmer", "game-ai-programmer", "netcode-programmer",
-                  "unity-engine-specialist", "unity-ui-specialist", "unity-shader-vfx"),
-    "debug": ("game-qa-tester", "netcode-programmer", "unity-engine-specialist"),
-    "review": ("game-qa-tester", "unity-engine-specialist"),
-    "resume": (),
-    "unity": ("unity-engine-specialist", "game-qa-tester"),
-}
-
-
 def candidates(stage: str | None) -> set[tuple[str, str]] | None:
     if stage is None:
         return None

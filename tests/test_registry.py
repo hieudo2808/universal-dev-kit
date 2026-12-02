@@ -182,32 +182,6 @@ enabled = true
         self.assertNotIn("using-superpowers", [hit["name"] for hit in result["hits"]])
         self.assertEqual(self.search(UNITY_TEST, profile="unity")["hits"][0]["id"], UNITY_TEST)
 
-    def installed(self, stage):
-        return registry.installed_skills(KIT, self.project, routes.ROLE_SKILLS[stage], home=self.home)
-
-    def test_role_skills_cover_every_route(self):
-        self.assertEqual(set(routes.ROLE_SKILLS), set(routes.ROUTES))
-
-    def test_installed_role_skills_none_installed(self):
-        self.skill(self.home, ".agents/skills/cloudflare/SKILL.md", "cloudflare", "Cloudflare platform.")
-        self.assertEqual(self.installed("design"), [])
-
-    def test_installed_role_skills_listed_in_route_order_and_unmapped_ignored(self):
-        self.skill(self.project, ".agents/skills/netcode-programmer/SKILL.md", "netcode-programmer", "Netcode.")
-        self.skill(self.project, ".agents/skills/level-design/SKILL.md", "level-design", "Level design.")
-        self.skill(self.project, ".agents/skills/cloudflare/SKILL.md", "cloudflare", "Cloudflare platform.")
-        found = self.installed("design")
-        self.assertEqual([item["name"] for item in found], ["level-design", "netcode-programmer"])
-        self.assertEqual((found[0]["source"], found[0]["relative"]), ("project-shared", "level-design/SKILL.md"))
-
-    def test_installed_role_skills_project_copy_wins_over_user_copy(self):
-        self.skill(self.home, ".agents/skills/level-design/SKILL.md", "level-design", "User copy.")
-        self.skill(self.home, ".claude/skills/level-design/SKILL.md", "level-design", "User copy.")
-        self.skill(self.project, ".claude/skills/level-design/SKILL.md", "level-design", "Project copy.")
-        found = self.installed("design")
-        self.assertEqual(len(found), 1)
-        self.assertTrue(found[0]["source"].startswith("project-"), found[0]["source"])
-
 
 if __name__ == "__main__":
     unittest.main()
