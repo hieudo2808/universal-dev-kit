@@ -24,10 +24,6 @@ def fill_draft(draft: Path, *, task="demo", check="check-1", completed=False):
         f"specs/{task}/spec.md": "## ADDED Requirements\n\n### Requirement: Demo value\n"
                               "The demo SHALL remain readable.\n\n#### Scenario: Read the demo\n"
                               "- **WHEN** it opens\n- **THEN** display the current value\n",
-        "trace.json": json.dumps({"decisions": [], "requirements": [{
-            "id": "R1", "spec": f"specs/{task}/spec.md", "heading": "### Requirement: Demo value",
-            "tasks": ["1.1"], "checks": [check],
-        }]}),
     }
     for name, content in contents.items():
         path = draft / name
@@ -104,7 +100,7 @@ class NativeFlowTests(unittest.TestCase):
         self.run_kit("start", "demo")
         draft = "openspec/changes/demo"
         self.assert_edit(f"{draft}/design.md", True)
-        self.assert_edit(f"{draft}/trace.json", True)
+        self.assert_edit(f"{draft}/checks.json", True)
         self.assert_edit(f"{draft}/.openspec.yaml", True)
         self.assert_edit(f"{draft}/payload.cs", False)
         self.assert_edit("app.txt", False)
@@ -132,6 +128,10 @@ class NativeFlowTests(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("exited with status", json.loads(failed.stdout)["error"])
         self.assertIn("AssertionError", failed.stderr)
+        # The chat ran a devkit command for this task, so its Stop is about this task.
+        self.host_command("claude", "PreToolUse", {"cwd": str(self.root), "conversationId": "fixture",
+                                                   "tool_name": "Bash",
+                                                   "tool_input": {"command": "python devkit.py verify --task demo"}})
         for host in ("codex", "claude", "antigravity"):
             payload = {"cwd": str(self.root / "src"), "workspacePaths": [str(self.root)], "fullyIdle": True,
                        "terminationReason": "model_stop", "conversationId": "fixture"}
@@ -142,8 +142,6 @@ class NativeFlowTests(unittest.TestCase):
         verification = self.run_kit("verify", "--json", "--allow-dirty")
         self.assertEqual(json.loads(verification.stdout)["phase"], "verified")
         self.assertIn("build OK", verification.stderr)
-        self.assertNotEqual(self.run_kit("complete", check=False).returncode, 0)
-        self.run_kit("evidence", "R1", "--implementation", "app.txt", "--check", "check-1")
         self.run_kit("complete")
         self.run_kit("status", "--require-done")
         (self.root / draft / "design.md").write_text("Changed design", encoding="utf-8")
@@ -156,7 +154,7 @@ class NativeFlowTests(unittest.TestCase):
                 reply = self.host_command(host, "UserPromptSubmit", {
                     "cwd": str(self.root), "workspacePaths": [str(self.root)], "invocationNum": 0})
                 self.assertIn("Universal Dev Kit", json.dumps(reply))
-        self.assertEqual(len(self.run_kit("source-check").stdout.splitlines()), 6)
+        self.assertIn("grilling", self.run_kit("route", "clarify").stdout)
         if shutil.which("node"):
             # An empty home folder, so skills the user installed cannot shadow the bundled one.
             home = {"HOME": str(self.home), "USERPROFILE": str(self.home)}

@@ -1,7 +1,7 @@
 # Nguồn upstream
 
 Các nguồn dưới đây được pin theo [sources.lock.json](../sources.lock.json) và
-kiểm bằng `source-check` (số file và SHA-256). Mỗi nguồn chỉ được dùng như tài
+kiểm bằng `doctor` (số file và SHA-256). Mỗi nguồn chỉ được dùng như tài
 liệu hướng dẫn: UDK không chạy installer, hook hay CLI của upstream.
 
 | Nguồn | Dùng để làm gì trong UDK | Skill được `route` và `search` |
@@ -19,6 +19,6 @@ UDK, và các file từng được route (danh mục inventory, YAML runtime) kh
 hướng dẫn agent làm theo được.
 
 Khi một guide yêu cầu tạo plan, spec, tracker, commit hay release theo kiểu
-riêng, agent dùng kỹ thuật đó bên trong `tasks.md`, `trace.json` và lifecycle
+riêng, agent dùng kỹ thuật đó bên trong `tasks.md` (hoặc `change.md`) và lifecycle
 của UDK. `tests/test_catalog.py` kiểm mọi guide trong `route` đọc được, và
 `tests/test_autoflow.py` cùng kiểm tra mỗi guide đều có trong index tìm kiếm.

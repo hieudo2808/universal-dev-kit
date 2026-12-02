@@ -19,12 +19,12 @@ import shutil  # noqa: E402
 import subprocess  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from udk import archive, bootstrap, catalog, consent, hooks, policy, registry, routes, spec, userlevel, workflow
+from udk import archive, bootstrap, catalog, consent, policy, registry, routes, spec, userlevel, workflow
 
 KIT = Path(__file__).resolve().parent
 WORKFLOW_COMMANDS = ("start", "status", "validate", "approve", "request-approval", "self-approve", "baseline",
-                     "verify", "evidence", "complete", "archive", "cancel", "takeover")
-POSITIONAL_TASK = {"start", "approve", "request-approval", "self-approve", "cancel", "takeover"}
+                     "verify", "complete", "archive", "cancel")
+POSITIONAL_TASK = {"start", "approve", "request-approval", "self-approve", "cancel"}
 PENDING_EXIT = 3
 
 
@@ -73,7 +73,7 @@ def _state(data: dict, as_json: bool) -> None:
         print(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}).")
     if data.get("pending_manual"):
         print(f"Pending manual checks: {', '.join(data['pending_manual'])}")
-    for issue in dict.fromkeys([*data.get("issues", ()), *data.get("pending_evidence", ())]):
+    for issue in data.get("issues", ()):
         print(f"- {issue}")
     for note in data.get("notes", ()):
         print(f"Note: {note}")
@@ -86,11 +86,6 @@ def _parser() -> argparse.ArgumentParser:
     user.add_argument("--hosts", default="claude,codex,antigravity",
                       help="Comma-separated: claude, codex, antigravity (default: all three).")
     user.add_argument("--remove", action="store_true", help="Remove the user-level entries instead.")
-    note = commands.add_parser("note", help="Leave a message for the chat that owns a task in this repository.")
-    note.add_argument("text")
-    note.add_argument("--task", required=True, help="The task whose chat should read the note.")
-    note.add_argument("--from", dest="sender", help="Your own task ID, so the other chat can answer.")
-    note.add_argument("--project", type=Path)
     settings = commands.add_parser("config", help="Show or change the user-level settings.")
     settings.add_argument("--owner", action="append", default=[], help="GitHub owner whose repositories you own.")
     settings.add_argument("--disable-repo", action="append", default=[], type=Path)
@@ -119,74 +114,33 @@ def _parser() -> argparse.ArgumentParser:
                                  choices=policy.COMPONENTS,
                                  help="Affected component. Repeat for multiple components.")
             command.add_argument("--fast-track", action="store_true", default=None,
-                                 help="Use the lightweight low-risk workflow with mandatory verification.")
+                                 help="Use the short spec (change.md) for a low or normal risk change.")
             for flag in ("--carry-changes", "--no-branch"):  # Old flags: tasks never switch branches now.
                 command.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
         elif name == "self-approve":
-            command.add_argument("--reason", required=True, help="Why this change fits the Fast Track scope.")
+            command.add_argument("--reason", required=True, help="Why this low-risk change needs no user review.")
         elif name == "status":
             command.add_argument("--require-done", action="store_true", help="Return nonzero unless current state is DONE.")
         elif name == "verify":
             command.add_argument("--allow-dirty", action="store_true",
                                  help="Verify uncommitted changes (only when the user asked for it).")
-        elif name == "evidence":
-            command.add_argument("requirement", help="Requirement ID from the trace, or @task for overall review.")
-            command.add_argument("--implementation", action="append", default=[], metavar="PATH")
-            command.add_argument("--check", action="append", default=[], metavar="ID")
-            command.add_argument("--review", metavar="PATH")
-            command.add_argument("--reviewer", metavar="NAME")
-            command.add_argument("--review-source", choices=("human", "session"))
-            command.add_argument("--manual", action="append", default=[], metavar="NAME")
         elif name == "complete":
             command.add_argument("--accept", action="append", default=[], metavar="NAME",
                                  help="A configured manual check the user confirmed.")
 
-    commands.add_parser("doctor", help="Show local runtimes and verify bundled source integrity.")
-    commands.add_parser("sources", help="List pinned upstream packages.")
-    check = commands.add_parser("source-check", help="Verify the SHA-256 of each bundled source directory.")
-    check.add_argument("source", nargs="?")
-    skills = commands.add_parser("skills", help="List bundled SKILL.md files.")
-    skills.add_argument("source", nargs="?")
-    assets = commands.add_parser("assets", help="List bundled files of a specific kind.")
-    assets.add_argument("source")
-    assets.add_argument("--kind", choices=("skill", "workflow", "hook", "command", "script", "all"), default="all")
-    for name in ("skill", "read"):
-        show = commands.add_parser(name, help="Read a bundled skill or other UTF-8 asset.")
-        show.add_argument("source")
-        show.add_argument("path")
-    extract = commands.add_parser("unpack", help="Copy a bundled source directory to a new location.")
-    extract.add_argument("source")
-    extract.add_argument("destination", type=Path)
-    route = commands.add_parser("route", help="Find bundled guides for the current workflow stage.")
+    commands.add_parser("doctor", help="Show local runtimes, verify bundled sources and test the installed hooks.")
+    route = commands.add_parser("route", help="Bundled guides for a workflow stage.")
     route.add_argument("stage", choices=routes.ROUTES)
-    for name in ("discover", "search", "select", "read-skill"):
-        capability = commands.add_parser(name, help={
-            "discover": "List bundled and locally discovered capabilities.",
-            "search": "Rank local skill candidates using the pinned SkillRouter engine.",
-            "select": "Select an available task capability with fallbacks.",
-            "read-skill": "Read a skill by ID from discover or search.",
-        }[name])
-        capability.add_argument("--project", type=Path)
-        capability.add_argument("--skill-root", type=Path, action="append", default=[])
-        if name != "read-skill":
-            capability.add_argument("--profile", choices=policy.PROFILES)
-        if name == "search":
-            capability.add_argument("query")
-            capability.add_argument("--stage", choices=routes.ROUTES)
-            capability.add_argument("--limit", type=int, default=5)
-            capability.add_argument("--requirement", action="append", default=[],
-                                    help="Task requirement or affected capability. Repeat as needed.")
-        elif name == "select":
-            capability.add_argument("query")
-            capability.add_argument("--host", choices=hooks.HOSTS)
-            capability.add_argument("--kind", action="append",
-                                    choices=("mcp", "plugin", "cli", "skill"),
-                                    dest="kinds")
-            capability.add_argument("--limit", type=int, default=5)
-            capability.add_argument("--requirement", action="append", default=[],
-                                    help="Task requirement or affected capability. Repeat as needed.")
-        elif name == "read-skill":
-            capability.add_argument("reference")
+    search = commands.add_parser("search", help="Rank bundled and local skills for a query.")
+    search.add_argument("query")
+    search.add_argument("--stage", choices=routes.ROUTES)
+    search.add_argument("--limit", type=int, default=5)
+    search.add_argument("--profile", choices=policy.PROFILES)
+    read = commands.add_parser("read-skill", help="Read a skill by ID from route or search.")
+    read.add_argument("reference")
+    for command in (search, read):
+        command.add_argument("--project", type=Path)
+        command.add_argument("--skill-root", type=Path, action="append", default=[])
     return parser
 
 
@@ -196,7 +150,8 @@ def _approval_summary(project: Path, data: dict) -> dict:
     files = sorted(path.relative_to(project).as_posix() for path in location.rglob("*") if path.is_file()) \
         if location.is_dir() else [data["spec"]]
     try:
-        checks = json.loads((project / policy.CHECKS).read_text(encoding="utf-8-sig")).get("commands", [])
+        checks = json.loads((project / (data.get("checks") or policy.CHECKS)).read_text(encoding="utf-8-sig"))
+        checks = checks.get("commands", []) if isinstance(checks, dict) else []
     except (OSError, ValueError):
         checks = []
     return {"kind": data.get("kind"), "risk": data.get("risk"), "profile": data.get("profile"),
@@ -241,6 +196,13 @@ def _start(args: argparse.Namespace, project: Path) -> dict:
     if result.get("checks"):
         notes.append(f"This task's checks are in {result['checks']}; edit that copy, not the shared file. "
                      "They are part of the approval package.")
+    try:
+        suggested = policy.suggested_checks(result)
+    except policy.PolicyError as error:
+        raise workflow.WorkflowError(str(error)) from error
+    if suggested:
+        notes.append(f"Suggested checks for this profile: {', '.join(suggested)}. Add the ones that fit; none is "
+                     "required.")
     return {**result, "notes": notes}
 
 
@@ -258,16 +220,6 @@ def _require_committed(project: Path, task: str | None) -> None:
         shown = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
         raise workflow.WorkflowError(f"Commit the task's work before verify (git add those files, then git commit): "
                                      f"{shown}. Use --allow-dirty only if the user asked to verify uncommitted changes.")
-
-
-def _tamper_acknowledged(project: Path, task: str) -> None:
-    events = workflow.tamper_events(project, task)
-    if not events:
-        return
-    token = hashlib.sha256(json.dumps(events, sort_keys=True).encode("utf-8")).hexdigest()
-    shown = "; ".join(str(event.get("command") or event.get("path"))[:80] for event in events[:3])
-    _confirm(project, f"{len(events)} blocked attempt(s) to touch UDK internals during this task ({shown})",
-             task, token)
 
 
 def _start_project(args: argparse.Namespace) -> tuple[Path, list[str]]:
@@ -349,10 +301,6 @@ def _workflow_command(args: argparse.Namespace) -> int:
                 return PENDING_EXIT
     elif args.command == "self-approve":
         result = workflow.approve(project, args.task, source="self", detail=args.reason)
-    elif args.command == "takeover":
-        result = workflow.release(project, args.task)
-        result["message"] = ("The task now belongs to this chat. The previous chat gets a note." if result.get("session")
-                             else "The task is released; the next task-changing command from a chat takes it.")
     elif args.command == "cancel":
         state = workflow.status(project, task=args.task)
         if state["phase"] in ("approved", "verified"):
@@ -368,20 +316,7 @@ def _workflow_command(args: argparse.Namespace) -> int:
         result = workflow.capture_baseline(project, log_output=sys.stderr if args.json else None, task=task)
     elif args.command == "validate":
         result = workflow.validate(project, task)
-    elif args.command == "evidence":
-        fields = dict(implementation=args.implementation, checks=args.check, review=args.review,
-                      reviewer=args.reviewer, manual=args.manual, review_source=args.review_source)
-        if args.review_source == "human":
-            token, owner, _ = workflow.pending_evidence(project, args.requirement, with_context=True, task=task,
-                                                        **fields)
-            _confirm(project, f"that a human reviewed {args.review} for {args.requirement}", owner, token)
-            fields["expected"] = token
-            fields["human_confirmed"] = True
-        result = workflow.record_evidence(project, args.requirement, task=task, **fields)
     elif args.command == "complete":
-        state = workflow.status(project, task=task)
-        if state.get("task"):
-            _tamper_acknowledged(project, state["task"])
         attestations = tuple(args.accept)
         if args.accept:
             token, owner, _ = workflow.pending_completion(project, attestations, with_context=True, task=task)
@@ -400,14 +335,8 @@ def _workflow_command(args: argparse.Namespace) -> int:
 def _capability_command(args: argparse.Namespace) -> dict:
     target = _project(args.project)
     roots = args.skill_root
-    if args.command == "discover":
-        return registry.discover(KIT, target, skill_roots=roots, profile=args.profile)
     if args.command == "read-skill":
         return registry.read_skill(KIT, target, args.reference, skill_roots=roots)
-    if args.command == "select":
-        return registry.select(KIT, target, args.query, host=args.host, profile=args.profile,
-                               kinds=tuple(args.kinds or ("mcp", "plugin", "cli", "skill")),
-                               limit=args.limit, skill_roots=roots, requirements=args.requirement)
     return registry.search(KIT, target, args.query, stage=args.stage, profile=args.profile,
                            limit=args.limit, skill_roots=roots, candidates=routes.candidates(args.stage))
 
@@ -438,10 +367,6 @@ def main() -> int:
         command = args.command
         if command in WORKFLOW_COMMANDS:
             return _workflow_command(args)
-        elif command == "note":
-            entry = workflow.add_note(_project(args.project), args.text, to_task=args.task, sender=args.sender)
-            _json({"note": entry["id"], "to_task": args.task,
-                   "message": "Delivered to the chat that owns this task, in its next UDK context."})
         elif command == "install-user":
             hosts = tuple(dict.fromkeys(name.strip().lower() for name in args.hosts.split(",")))
             _json(userlevel.install(KIT, hosts, remove=args.remove))
@@ -471,21 +396,8 @@ def main() -> int:
                 print(f"Universal Dev Kit: hooks failing for {', '.join(failing)}. See 'apps' above; reinstall with "
                       "install-user and restart the app.", file=sys.stderr)
                 return 1
-        elif command in {"discover", "search", "select", "read-skill"}:
+        elif command in {"search", "read-skill"}:
             _json(_capability_command(args))
-        elif command == "sources":
-            for item in catalog.sources(KIT):
-                print(f"{item['id']}\t{item['revision'][:8]}\t{item['summary']}")
-        elif command == "source-check":
-            for source_id in catalog.check_sources(KIT, args.source):
-                print(f"OK {source_id}")
-        elif command in {"assets", "skills"}:
-            for entry in catalog.inventory(KIT, args.source, getattr(args, "kind", "skill")):
-                print(f"{entry['source']}\t{entry['path']}")
-        elif command in {"read", "skill"}:
-            print(catalog.read_asset(KIT, args.source, args.path, skill=command == "skill"), end="")
-        elif command == "unpack":
-            print(catalog.unpack(KIT, args.source, args.destination))
         elif command == "route":
             description, guides = routes.ROUTES[args.stage]
             print(description)

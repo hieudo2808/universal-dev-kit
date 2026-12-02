@@ -3,7 +3,6 @@
 import hashlib
 import json
 import re
-import shutil
 from pathlib import Path, PurePosixPath
 
 
@@ -122,17 +121,6 @@ def read_asset(kit: Path, source_id: str, selector: str, *, skill: bool = False)
         return path.read_bytes().decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise CatalogError(f"Asset is not UTF-8 text. Open {path} directly.") from exc
-
-
-def unpack(kit: Path, source_id: str, destination: Path) -> Path:
-    source = _selected(kit, source_id)[0]
-    directory = _directory(kit, source)
-    destination = destination.resolve()
-    if destination.is_relative_to(directory) or destination.exists():
-        raise CatalogError("Choose a new destination outside the upstream source directory.")
-    verified_files(kit, source)
-    shutil.copytree(directory, destination)
-    return destination
 
 
 ERRORS = (CatalogError, OSError)

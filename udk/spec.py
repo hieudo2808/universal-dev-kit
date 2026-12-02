@@ -1,10 +1,9 @@
 """Create drafts from the bundled OpenSpec schema templates."""
 
-import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import catalog, policy
+from . import catalog
 
 TEMPLATES = {
     "proposal.md": "proposal",
@@ -35,14 +34,11 @@ def scaffold(kit: Path, root: Path, task: str, relative: str) -> None:
             path = stage / relative.format(task=task)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(_starter(kit, template), encoding="utf-8")
-        (stage / policy.TRACE).write_text(
-            json.dumps({"requirements": [], "decisions": []}, indent=2) + "\n", encoding="utf-8"
-        )
         stage.rename(destination)
 
 
 def scaffold_fast_track(root: Path, task: str, relative: str) -> None:
-    """Create a short but traceable spec for a low-risk change."""
+    """Create a short spec for a focused change."""
     destination = root / relative
     if destination.exists():
         return
@@ -56,19 +52,6 @@ def scaffold_fast_track(root: Path, task: str, relative: str) -> None:
             "#### Scenario: Expected behavior\n- **WHEN** TODO\n- **THEN** TODO\n\n"
             "## Plan\n- [ ] 1.1 TODO: describe the implementation step\n",
             encoding="utf-8")
-        try:
-            configured = json.loads((root / policy.CHECKS).read_text(encoding="utf-8-sig")).get("commands", [])
-            first = [entry["id"] if isinstance(entry, dict) else "check-1" for entry in configured][:1]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            first = []
-        (stage / policy.TRACE).write_text(json.dumps({
-            "requirements": [{
-                "id": "R1", "spec": "change.md",
-                "heading": "### Requirement: Small change", "tasks": ["1.1"],
-                "checks": first or ["check-1"], "manual": [], "review": False,
-            }],
-            "decisions": [],
-        }, indent=2) + "\n", encoding="utf-8")
         stage.rename(destination)
 
 

@@ -48,16 +48,16 @@ class HookTests(unittest.TestCase):
             "Path": ".claude/settings.json", "TargetFile": "ordinary.txt",
         }}}, "deny")
 
-    def test_clarify_supports_prospective_custom_spec_and_open_spec_trace(self):
+    def test_clarify_supports_prospective_custom_spec_and_task_checks(self):
         def change(name):
             return {"tool_input": {"file_path": name}}
 
         self.assert_decision("claude", change("doc.yaml"), "allow", phase="clarify")
         self.assert_decision("claude", change("other.yaml"), "deny", phase="clarify")
         (self.root / "change").mkdir()
-        for name in ("change/design.md", "change/trace.json"):
+        for name in ("change/design.md", "change/checks.json"):
             self.assert_decision("claude", change(name), "allow", phase="clarify", spec="change")
-        for name in ("change/other.json", "change/nested/trace.json"):
+        for name in ("change/other.json", "change/nested/checks.json"):
             self.assert_decision("claude", change(name), "deny", phase="clarify", spec="change")
 
     def test_read_only_tasks_deny_product_edits_and_protect_git_state(self):

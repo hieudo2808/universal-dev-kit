@@ -16,18 +16,11 @@ class CatalogTests(unittest.TestCase):
                 with self.subTest(source=source, path=path):
                     self.assertTrue(catalog.read_asset(KIT, source, path))
 
-    def test_inventory_and_optional_copy(self):
-        with tempfile.TemporaryDirectory(prefix="UDK upstream sources ") as temporary:
-            destination = Path(temporary) / "Matt Pocock"
-            catalog.unpack(KIT, "matt-pocock", destination)
-            listed = catalog.inventory(KIT, "matt-pocock")
-            self.assertGreaterEqual(len(listed), 30)
-            self.assertTrue((KIT / "vendor/matt-pocock/LICENSE").is_file())
-            self.assertTrue((destination / "LICENSE").is_file())
-            self.assertTrue(all((destination / asset["path"]).is_file() for asset in listed))
-            self.assertIn("design tree", catalog.read_asset(KIT, "matt-pocock", "grilling", skill=True))
-            with self.assertRaises(catalog.CatalogError):
-                catalog.unpack(KIT, "matt-pocock", destination)
+    def test_inventory_and_skill_text(self):
+        listed = catalog.inventory(KIT, "matt-pocock")
+        self.assertGreaterEqual(len(listed), 30)
+        self.assertTrue((KIT / "vendor/matt-pocock/LICENSE").is_file())
+        self.assertIn("design tree", catalog.read_asset(KIT, "matt-pocock", "grilling", skill=True))
 
     def test_agent_workflows_exclude_github_actions(self):
         entries = catalog.inventory(KIT, "bmad-game-dev", "workflow")

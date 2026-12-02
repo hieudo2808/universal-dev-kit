@@ -49,7 +49,7 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
 | Bậc | Khi nào | Luồng |
 |---|---|---|
 | Trả lời | Hỏi đáp, giải thích, đọc code | Trả lời luôn, không tạo task |
-| Fast Track (mặc định) | Đa số thay đổi rõ ý, rủi ro low hoặc normal | `start --fast-track --risk low|normal`, điền `change.md`, `request-approval`, chờ bạn duyệt, verify. Thay đổi rất nhỏ rủi ro low (≤ ~30 dòng, không đụng API/schema/migration/auth/CI/lockfile) được tự duyệt |
+| Fast Track (mặc định) | Đa số thay đổi rõ ý, rủi ro low hoặc normal | `start --fast-track --risk low|normal`, điền `change.md`, `request-approval`, chờ bạn duyệt, verify. Thay đổi nhỏ rủi ro low có thể tự duyệt |
 | Đầy đủ | Rủi ro cao, nhiều capability, hoặc bạn muốn xem thiết kế | Spec OpenSpec, `request-approval`, **dừng chờ bạn trả lời trong chat** |
 
 1. **Khởi động.** Hook `SessionStart` và `UserPromptSubmit` đưa chỉ dẫn, đường dẫn
@@ -66,8 +66,8 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
    `config --node-runner`, rồi trường `packageManager`, rồi lockfile; không có gì thì
    dùng `pnpm`. Đặt `python devkit.py config --node-runner pnpm` để luôn dùng pnpm.
 3. **Spec.** OpenSpec: proposal, design, delta spec (`## ADDED/MODIFIED/REMOVED
-   Requirements`, SHALL/MUST, scenario WHEN/THEN), `tasks.md`, `trace.json`.
-   `validate` kiểm tra cấu trúc theo luật OpenSpec.
+   Requirements`, SHALL/MUST, scenario WHEN/THEN), `tasks.md`; Fast Track chỉ cần
+   `change.md`. `validate` kiểm tra cấu trúc theo luật OpenSpec.
 4. **Duyệt trong chat.** `request-approval` lưu digest của gói spec + plan + checks
    và in mã ngắn. Hook `UserPromptSubmit` (do host chạy, không phải agent) chỉ ghi
    nhận khi **cả tin nhắn** chỉ gồm từ duyệt: "duyệt", "đồng ý", "ok duyệt nhé",
@@ -75,13 +75,13 @@ Repo có remote thuộc owner này (hoặc không có remote) sẽ commit `opens
    "duyệt phần nào?", "không duyệt" hay câu có dấu hỏi đều không tính, và yêu cầu
    vẫn chờ. Gói thay đổi sau khi trình bày thì approval không được ghi.
    Lời duyệt được ký bằng khoá riêng ở `~/.universal-dev-kit/secret`.
-5. **Nhiều task song song, mỗi chat một task.** Chat chạy `start` là chủ task. Chat
-   khác không bị chặn: nó mở task riêng, và mỗi task chỉ kiểm tra file của chính nó.
-   Khi hai task đụng cùng file, lần sửa đầu bị giữ lại một lần để hai chat nhắn nhau
-   (`note --task ID "..."`) hoặc hỏi bạn. Chuyển task sang chat mới (ví dụ sau
-   `/clear`) bằng `takeover ID`.
-6. **Triển khai, commit, `verify`, `evidence`, `complete`.** Manual check và human
-   review cũng xác nhận qua chat. `status --require-done` phải trả 0 trước khi báo DONE.
+5. **Nhiều task song song.** Mỗi chat làm task nó gọi tên gần nhất; `status` và hook
+   cho biết task nào đang được app và chat nào làm. Không chat nào bị chặn, mỗi task chỉ
+   kiểm tra file của chính nó. Khi hai task đụng cùng file, lần sửa đầu bị giữ lại một
+   lần để agent hỏi bạn. Tiếp tục task ở chat mới: chạy lệnh bất kỳ với `--task ID`.
+6. **Triển khai, commit, `verify`, `complete`.** Check thủ công (kể cả review độc lập
+   và nghiệm thu rủi ro cao) xác nhận qua chat. `status --require-done` phải trả 0 trước
+   khi báo DONE.
 7. **`archive`.** Gộp delta vào `openspec/specs/<capability>/spec.md` và chuyển
    change vào `openspec/changes/archive/YYYY-MM-DD-<id>/`. Merge, push, PR luôn hỏi bạn.
 
@@ -102,9 +102,8 @@ UDK có hai lớp:
 
 Ngoài ra:
 
-- Lệnh chạm vào nội bộ UDK (state, khoá, audit log, `devkit.py hook`, `import udk`)
-  luôn bị chặn và ghi vào `.git/universal-dev-kit/audit.jsonl`. Có ghi nhận như vậy
-  trong task thì `complete` đòi bạn xác nhận trong chat.
+- Công cụ sửa file không được sửa state của UDK, khoá hay cấu hình hook của app. Lệnh
+  shell không bị xét theo nội dung chữ.
 - State bị sửa tay sẽ mất chữ ký và quay về pha chờ duyệt.
 - Trên Antigravity, thao tác UDK không chặn hiện trả `ask`. Tài liệu đi kèm bản
   1.107 ghi `allow` là tự cho phép, còn tài liệu trên mạng ghi `allow` là nhường
@@ -150,5 +149,5 @@ playtest cho Unity), SkillRouter (engine tìm kiếm). Xem
 
 ~~~powershell
 python -B -m unittest discover -s tests
-python devkit.py source-check
+python devkit.py doctor
 ~~~

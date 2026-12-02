@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 from . import bootstrap, consent, workflow
-from .workflow import WorkflowError, claim, grant_from_prompt, status
+from .workflow import WorkflowError, grant_from_prompt, status
 
 CODEX_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$", re.MULTILINE)
 HOSTS = ("codex", "claude", "antigravity")
@@ -42,20 +42,11 @@ PROMPT_FIELDS = ("prompt", "lastUserInput", "userInput", "userMessage")
 SESSION_FIELDS = ("session_id", "sessionId", "conversationId")
 DEVKIT_COMMAND = re.compile(r"devkit\.py[\"']?\s+([a-z][a-z-]*)((?:\s+[^;&|\n]*)?)")
 TASK_OPTION = re.compile(r"--task[=\s]+[\"']?([A-Za-z0-9][A-Za-z0-9_-]*)")
-POSITIONAL_TASK = {"start", "takeover", "approve", "request-approval", "self-approve", "cancel"}
-# Commands that change a task: they claim an unowned task for the chat running them. Read-only
-# commands (status, validate, note) never do.
-TASK_CHANGING = {"approve", "request-approval", "self-approve", "baseline", "verify", "evidence", "complete",
-                 "archive"}
+POSITIONAL_TASK = {"start", "approve", "request-approval", "self-approve", "cancel"}
+WORKFLOW_COMMANDS = {"status", "validate", "approve", "request-approval", "self-approve", "baseline", "verify",
+                     "complete", "archive", "cancel"}
 COORDINATE_SECONDS = 1800  # A file another task touched this recently is worth a word before editing.
 RETRY_SECONDS = 600  # A second attempt within this window goes ahead.
-# Internals the agent must never touch: state, signatures, the key, the audit log, hook entry points.
-INTERNAL = re.compile(
-    r"universal-dev-kit[/\\]+(?:state|secret|audit|confirm|turns|tasks|holds|starters)|\.universal-dev-kit[/\\]+secret|"
-    r"\bUDK_HOME\b|\bfrom\s+udk\b|\bimport\s+udk\b|\budk\.(?:workflow|consent|hooks|hookcli|bootstrap|userlevel)\b|"
-    r"grant_from_prompt|devkit\.py[\"']?\s+hook\b|runpy|importlib",
-    re.IGNORECASE,
-)
 MAX_TRACKED = 5000
 SHOWN = 10
 
@@ -260,16 +251,6 @@ def _git_file(root: Path, name: str) -> Path:
     return bootstrap.git_dir(root) / "universal-dev-kit" / name
 
 
-def _audit(root: Path, entry: dict) -> None:
-    try:
-        path = _git_file(root, "audit.jsonl")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps({"at": time.time(), **entry}, ensure_ascii=False) + "\n")
-    except (OSError, bootstrap.BootstrapError):
-        pass
-
-
 def _tasks(place: Path) -> list[dict]:
     if not (place / ".git").exists():
         return []
@@ -279,17 +260,40 @@ def _tasks(place: Path) -> list[dict]:
         return []
 
 
+def _chat_file(session: str | None) -> Path:
+    key = hashlib.sha256((session or "default").encode("utf-8")).hexdigest()[:16]
+    return consent.home() / "chats" / f"{key}.json"
+
+
+def _remember_task(place: Path, session: str | None, task: str) -> None:
+    """The task this chat named last in a devkit command, per repository."""
+    path = _chat_file(session)
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        value = value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        value = {}
+    value[str(place.resolve())] = task
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _own_task(place: Path, session: str | None, tasks: list[dict] | None = None) -> dict | None:
-    """The task this chat works on in ``place``: the one it owns (an unfinished one first), or the
-    only unowned task when the chat owns none (single-task use and hosts without a session)."""
+    """The task this chat works on in ``place``: the one it named last in a devkit command. A chat
+    that named none has no task, except in an app that sends no chat ID, where the only open task is
+    used. It guides the chat and routes its approvals; it never blocks another chat."""
     tasks = _tasks(place) if tasks is None else tasks
-    mine = [item for item in tasks if session and item.get("session") == session]
-    if not mine:
-        unowned = [item for item in tasks if not item.get("session")]
-        mine = unowned if len(unowned) == 1 else []
-    if not mine:
-        return None
-    return sorted(mine, key=lambda item: (item["phase"] == "done", -item.get("started_at", 0)))[0]
+    if not session:
+        unfinished = [item for item in tasks if item["phase"] != "done"]
+        return unfinished[0] if len(unfinished) == 1 else None
+    try:
+        named = json.loads(_chat_file(session).read_text(encoding="utf-8")).get(str(place.resolve()))
+    except (OSError, ValueError, AttributeError):
+        named = None
+    return next((item for item in tasks if item["task"] == named), None)
 
 
 def _state(place: Path, session: str | None = None) -> dict:
@@ -483,8 +487,11 @@ def _change_message(place: Path, files: list[str], *, stop: bool) -> str:
 
 
 def _describe_task(item: dict) -> str:
-    app = f", {item['host']}" if item.get("host") else ""
-    return f"{item['task']} ({item['phase'].upper()}{app})"
+    chat = item.get("last_chat") or {}
+    who = ""
+    if chat.get("host") or chat.get("chat"):
+        who = f", last worked on in a {chat.get('host') or 'chat'} chat" + (f" {chat['chat'][:8]}" if chat.get("chat") else "")
+    return f"{item['task']} ({item['phase'].upper()}{who})"
 
 
 def _coordination_file(session: str | None) -> Path:
@@ -493,40 +500,32 @@ def _coordination_file(session: str | None) -> Path:
 
 
 def _coordinate(host: str, root: Path, payload: dict, relative: str, own: dict | None) -> dict | None:
-    """A file another open task touched recently: hold the first edit back with who and when."""
+    """A file another open task changed recently: hold the first edit back once, saying which task."""
     holder = workflow.held_by_others(root, own.get("task") if own else None).get(relative)
     if not holder or time.time() - holder[1] > COORDINATE_SECONDS:
         return None
-    session = session_of(payload)
-    path = _coordination_file(session)
+    path = _coordination_file(session_of(payload))
     try:
         warned = json.loads(path.read_text(encoding="utf-8"))
         warned = warned if isinstance(warned, dict) else {}
     except (OSError, ValueError):
         warned = {}
     key = f"{root}::{relative}"
-    task, touched = holder
-    other = next((item for item in _tasks(root) if item["task"] == task), {"task": task, "phase": "open"})
     if time.time() - warned.get(key, 0) <= RETRY_SECONDS:
-        mine = own.get("task") if own else "a chat without a task"
-        text = f"Conflict: {mine} also edited {relative} while task {task} holds it. Check the result together."
-        try:
-            workflow.add_note(root, text, to_task=task, sender=mine)
-            if own:
-                workflow.add_note(root, text, to_task=own["task"], sender=task)
-        except (WorkflowError, OSError):
-            pass
-        return None
+        return None  # The agent was told and tries again: go ahead.
     warned[key] = time.time()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(warned), encoding="utf-8")
     except OSError:
         pass
+    task, touched = holder
+    other = next((item for item in _tasks(root) if item["task"] == task), {"task": task, "phase": "open"})
     minutes = max(1, int((time.time() - touched) // 60))
-    return _deny(host, f"{relative} is being changed by task {_describe_task(other)}, last touched {minutes} min ago. "
-                       f"Options: wait and retry later; ask that chat with {cli()} note --task {task} \"...\"; or "
-                       "ask the user. Retrying the same edit now goes ahead and tells both tasks about the conflict.")
+    return _deny(host, f"{relative} was changed {minutes} min ago by task {_describe_task(other)}. Ask the user "
+                       "whether to go ahead, wait, or leave this file to that task. If they say go ahead, retry the "
+                       "edit: it goes through. Prefer small edits to rewriting the whole file, so the other "
+                       "task's changes stay.")
 
 
 def _no_git_reason(workspace: Path) -> str:
@@ -570,25 +569,15 @@ def _pre_shell(host: str, root: Path | None, payload: dict, command: str) -> dic
     folder = _working_folder(host, payload)
     root = (repository(folder) if folder else None) or root
     session = session_of(payload)
-    if INTERNAL.search(command):
-        if root:
-            _audit(root, {"event": "deny", "tamper": True, "tool": _tool_name(host, payload),
-                          "command": command[:500], "phase": _state(root, session).get("phase")})
-        return _deny(host, "This command touches Universal Dev Kit internals (state, signatures, key, audit log, "
-                           "or hook entry points). Use the documented devkit.py commands instead.")
     if root is None:
         return _no_objection(host)
     for name, task in _devkit_calls(command):
-        try:
-            if name in ("start", "takeover") and task and session:
-                workflow.record_starter(root, task, session, host)  # This chat owns what it starts.
-            elif name in TASK_CHANGING and session:
-                claim(root, session, task, host)
-        except (WorkflowError, OSError):
-            pass
-    if host == "antigravity":  # Its PostToolUse output cannot reach the agent, so audit here.
-        _audit(root, {"event": "shell", "tool": _tool_name(host, payload), "command": command[:500],
-                      "phase": _state(root, session).get("phase")})
+        if task is None and name in WORKFLOW_COMMANDS:  # Without an ID a command acts on the only open task.
+            unfinished = [item for item in _tasks(root) if item["phase"] != "done"]
+            task = unfinished[0]["task"] if len(unfinished) == 1 else None
+        if task and workflow.TASK_ID.fullmatch(task):
+            _remember_task(root, session, task)
+            workflow.note_chat(root, task, host, session)
     return _no_objection(host)
 
 
@@ -600,8 +589,6 @@ def _pre_edit(host: str, payload: dict) -> dict:
     for path in paths:
         root = repository(path)
         if _outside_protected(path, root):
-            if root:
-                _audit(root, {"event": "deny", "tamper": True, "tool": _tool_name(host, payload), "path": str(path)})
             return _deny(host, "This file holds the user's consent key or hook setup. Leave it to the user.")
         if root is None:
             folder = workspace.resolve()
@@ -624,8 +611,6 @@ def _edit_in_repository(host: str, root: Path, payload: dict, path: Path) -> dic
         evidence = _git_file(root, "evidence")
         if phase in ("approved", "verified") and path != evidence and path.is_relative_to(evidence):
             return None
-        _audit(root, {"event": "deny", "tamper": path.is_relative_to(root / ".git"),
-                      "tool": _tool_name(host, payload), "path": str(path)})
         return _deny(host, "This file controls hooks, permissions, or Git data. Leave changes to it to the user.")
     relative = path.relative_to(root).as_posix()
     if phase in ("clarify", "approved", "verified") and relative == ".universal-dev-kit/checks.json":
@@ -635,7 +620,7 @@ def _edit_in_repository(host: str, root: Path, payload: dict, path: Path) -> dic
         if path == spec and not spec.is_dir():
             return None
         if spec.is_dir() and path != spec and path.is_relative_to(spec) and (
-                path.suffix.lower() == ".md" or path in (spec / "trace.json", spec / ".openspec.yaml", spec / "checks.json")):
+                path.suffix.lower() == ".md" or path in (spec / ".openspec.yaml", spec / "checks.json")):
             return None
     if phase in ("idle", "done"):
         return _deny(host, "Start a task and have its specification approved before editing product files. "
@@ -661,25 +646,11 @@ def _pre_tool_use(host: str, root: Path | None, payload: dict) -> dict:
 
 def _step(host: str, root: Path | None, payload: dict) -> dict:
     """After each step: report changes no approved task covers, whatever made them."""
-    if root is not None and host == "claude":
-        for call in payload.get("tool_calls", []) if isinstance(payload.get("tool_calls"), list) else []:
-            command = _shell_command(host, _object(call))
-            if command:
-                _audit(root, {"event": "shell", "tool": _object(call).get("tool_name"), "command": command[:500]})
-    elif root is not None and host == "codex":
-        command = _shell_command(host, payload)
-        if command:
-            _audit(root, {"event": "shell", "tool": payload.get("tool_name"), "command": command[:500]})
     messages = []
     for place in _watched(payload, root):
         files, _ = _check(place, payload, stop=False)
         if files:
-            if (place / ".git").exists():
-                _audit(place, {"event": "unapproved-change", "files": files[:50]})
             messages.append(_change_message(place, files, stop=False))
-    notes = _notes_text(payload, root)
-    if notes:
-        messages.append(notes)
     return _context_reply(host, "step", " ".join(messages)) if messages else {}
 
 
@@ -733,7 +704,7 @@ NEXT_STEP = {
     "idle": "No active task. Answer questions directly. Before changing files, classify the request and start a task.",
     "clarify": "A task is being specified. Finish the spec, run validate, then request-approval and wait for the user.",
     "approved": "The task is approved. Implement the plan, tick tasks, commit, then verify.",
-    "verified": "Verification passed. Record evidence, then complete and archive.",
+    "verified": "Verification passed. Complete (with the user's confirmation of any manual checks), then archive.",
     "done": "The task is complete. Archive it, or start a new task for further changes.",
 }
 
@@ -776,11 +747,14 @@ def _guidance(root: Path | None, host: str | None = None, session: str | None = 
     except (WorkflowError, OSError):
         current = None
     if current:
-        task = f" {current['task']}" if current.get("task") else ""
-        lines.append(f"Your task: {current['phase'].upper()}{task}. {NEXT_STEP.get(current['phase'], '')}")
         if current.get("task"):
-            lines.append(f"Pass --task {current['task']} to devkit commands when other tasks are open. If the "
-                         "user's message is about something else, start a new task for it; this one stays open.")
+            lines.append(f"This chat's task: {current['phase'].upper()} {current['task']}. "
+                         f"{NEXT_STEP.get(current['phase'], '')}")
+        else:
+            lines.append(f"This chat has no task here. {NEXT_STEP['idle']}")
+        if current.get("task"):
+            lines.append(f"Pass --task {current['task']} to devkit commands. If the user's message is about "
+                         "something else, start a new task for it; this one stays open.")
         if current.get("pending_request"):
             pending = current["pending_request"]
             lines.append(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}). "
@@ -788,42 +762,10 @@ def _guidance(root: Path | None, host: str | None = None, session: str | None = 
     others = _others(root, session)
     if others:
         listing = ", ".join(_describe_task(item) for item in others[:6])
-        lines.append(f"Other chats' tasks here: {listing}. They do not block you; work on the user's request. "
-                     f"If one is yours from an earlier chat, run {cli()} takeover ID. If you need a file one of them "
-                     f"is changing, the edit tool tells you; talk to that chat with {cli()} note --task ID \"...\".")
+        lines.append(f"Other open tasks here: {listing}. They do not block you. To continue one of them in this "
+                     "chat, pass its --task ID to a devkit command.")
     lines.append("Run devkit.py status for details; use devkit.py commands, never edit its state files.")
     return " ".join(lines)
-
-
-def _notes_seen_file(session: str | None) -> Path:
-    key = hashlib.sha256((session or "default").encode("utf-8")).hexdigest()[:16]
-    return consent.home() / "notes-seen" / f"{key}.json"
-
-
-def _notes_text(payload: dict, root: Path | None) -> str | None:
-    """Unread notes for this chat's tasks (or this chat), shown once."""
-    session = session_of(payload)
-    path = _notes_seen_file(session)
-    try:
-        seen = set(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError, TypeError):
-        seen = set()
-    found = []
-    for place in _watched(payload, root):
-        own = _own_task(place, session)
-        if not (place / ".git").exists():
-            continue
-        found.extend(workflow.unread_notes(place, session, {own["task"]} if own else set(), seen))
-    if not found:
-        return None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(sorted(seen | {entry["id"] for entry in found})[-500:]), encoding="utf-8")
-    except OSError:
-        pass
-    parts = [f"[{entry.get('to_task') or 'you'}] from {entry.get('from') or 'another chat'}: {entry['text']}"
-             for entry in found[:10]]
-    return "UDK notes from other chats: " + " | ".join(parts)
 
 
 def _grant_message(result: dict | None) -> str | None:
@@ -865,15 +807,13 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
         for place in _watched(payload, root):
             if not (place / ".git").exists():
                 continue
+            own = _own_task(place, session)
             try:
-                message = _grant_message(grant_from_prompt(place, text, host, session))
+                message = _grant_message(grant_from_prompt(place, text, host, own["task"] if own else None))
             except (WorkflowError, OSError):
                 message = None
             if message:
                 messages.append(message)
-    notes = _notes_text(payload, root)
-    if notes:
-        messages.append(notes)
     messages.append(_guidance(root, host, session, payload))
     return _context_reply(host, "prompt", " ".join(messages))
 

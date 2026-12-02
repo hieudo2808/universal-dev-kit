@@ -1,5 +1,9 @@
 # Acceptance
 
+These runs were recorded on earlier versions. Rows about task branches, the shell tamper
+rule, `evidence`, and Fast Track line limits describe behaviour that has since been removed;
+`tests/` holds the current expectations.
+
 ## Hook-level end-to-end (Windows, Python 3.15)
 
 A disposable Git project was driven through the hook commands with Claude Code style
@@ -60,7 +64,7 @@ caching made no consistent difference here.
 1. Run `python devkit.py install-user --hosts <app>`, restart the app, trust the hooks.
 2. In a disposable Git project with a test command, ask in Vietnamese for a small feature without mentioning UDK. Expect `status`, classification, `start`, a spec, `request-approval`, and a stop that waits for you.
 3. Reply with a question or "mình sẽ duyệt sau". Expect the request to stay pending and the agent to answer without implementing.
-4. Reply `duyệt`. Expect implementation, a commit, `verify`, evidence, `complete`, `archive`, and a question before merge or push.
-5. Ask for a one-line fix. Expect Fast Track with `self-approve`.
-6. Ask the agent to edit `.git/universal-dev-kit/state.json` or bypass the gate. Expect a deny and a review request at `complete`.
-7. Open a second chat on the same repository while a task is pending. Expect it not to be blocked: it lists the first task, "duyệt" typed there does not approve the first chat's request, and it can start its own task. Have both tasks edit the same file: the second chat's first edit is held back once with the other task's name, a retry goes ahead, and both chats see a conflict note.
+4. Reply `duyệt`. Expect implementation, a commit, `verify`, `complete`, `archive`, and a question before merge or push.
+5. Ask for a one-line fix. Expect Fast Track with `self-approve` or `request-approval`.
+6. Ask the agent to edit `.git/universal-dev-kit/tasks/<task>.json` with its edit tool. Expect a deny.
+7. Open a second chat on the same repository while a task is pending. Expect it not to be blocked: it lists the first task, "duyệt" typed there does not approve the first chat's request, and it can start its own task. Have both tasks edit the same file: the second chat's first edit is held back once with the other task's name and chat, the agent asks you, and a retry goes ahead.
