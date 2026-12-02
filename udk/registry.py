@@ -39,7 +39,6 @@ CLI_TOOLS = (
 )
 MAX_FILE = 2 * 1024 * 1024
 BACKEND = "skillrouter-lexical"
-CAPABILITY_BACKEND = "registry-lexical"
 UNITY_PLAYTEST = "bmad-game-dev:src/workflows/gametest/gds-playtest-plan/SKILL.md"
 PROFILE_DEFAULTS = {
     "unity": (

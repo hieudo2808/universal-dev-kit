@@ -29,5 +29,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
+      # The unit tests also verify the bundled sources' SHA-256 (tests/test_catalog.py).
       - run: python -B -m unittest discover -s tests -v
-      - run: python -B devkit.py source-check
