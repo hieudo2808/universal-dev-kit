@@ -1,126 +1,48 @@
 ---
 name: universal-dev-kit
-description: Required workflow for every change in a Git repository. Classify the request, specify it, get approval in chat (self-approval only for low-risk Fast Track changes), implement, verify, complete, archive, and hand off. Use it at the start of every task that could edit files, without waiting to be asked.
+description: Lean universal engineering workflow for Git repositories. Match effort to task size, leverage bundled vendor guides (grilling, superpowers, ponytail) and opt-in OpenSpec for new modules or large changes, and let .udk.json hooks verify changes automatically.
 ---
 
 # Universal Dev Kit
 
-The session context names the CLI (`CLI: python ".../devkit.py"`). Run it from the
-repository root; below it is written as `udk`. Exit code 3 means the command is waiting
-for the user's reply in chat: stop and wait.
+The session context names the CLI (`CLI: python ".../devkit.py"`), written below as `udk`.
+Reply to the user in their language.
 
-If the context says Universal Dev Kit is turned off in this repository, skip this skill
-there: work normally and do not run its CLI.
+If the context says Universal Dev Kit is turned off in this repository, skip this skill and work normally.
+If the context after a user message does not contain "Universal Dev Kit is active", tell the user that UDK hooks are not running and suggest `udk doctor`. Likewise, pass on any "Universal Dev Kit warning".
 
-If the context after a user message does not contain "Universal Dev Kit is active", tell
-the user that the Universal Dev Kit hooks are not running in this app and suggest
-`udk doctor`. Likewise, pass on any "Universal Dev Kit warning" to the user.
+## 1. Match effort to the request
 
-Reply to the user in their language. Write spec files (proposal, design, specs, tasks,
-change.md) in English, because OpenSpec keywords (SHALL/MUST, WHEN/THEN) are English.
+| Request type | How to work |
+|---|---|
+| **Question / read-only** | Answer directly. No edits, no ceremony. |
+| **Operational / narrow fix** (e.g., build with a flag, toggle config, rename, small clear fix) | Look for an existing flag, config, or minimal edit first. **Do not refactor surrounding code or write new test suites unless asked.** Let the `Stop` hook run fast checks automatically. |
+| **Bug investigation** | Trace root cause first. Use `udk route debug` (`superpowers/systematic-debugging`, `matt-pocock/diagnosing-bugs`) for stubborn bugs. For diagnostic scripts, prefer inline commands, OS temp dir, or the project's `.udk.json` `probe_paths` (auto-cleaned on Stop). |
+| **New module / large feature / vague request** | Follow the vendor guide chain below and use opt-in OpenSpec when building a lasting module. |
 
-## 0. Resume
+## 2. Large changes & new modules (vendor guides + opt-in OpenSpec)
 
-The hook context names this chat's task, if it has one, and the other open tasks with the
-app and chat that last worked on them. To continue a task in this chat, run any `udk`
-command with `--task ID`. If a request is pending, the user's next message decides it;
-the hook records the result and tells you.
+Use the bundled guides in order — read only what helps the current step via `udk route <stage>`, `udk search <query>`, and `udk read-skill <id>`:
 
-## 1. Classify every request
+1. **Clarify (`udk route clarify`):** Inspect the codebase first, then use `matt-pocock/grilling` to ask only high-leverage decisions (each with your recommendation) when requirements are genuinely ambiguous.
+2. **Design & Spec (`udk route design`):** Use `superpowers/brainstorming` + `matt-pocock/codebase-design`. For a new module or major feature that deserves lasting specs, scaffold an opt-in OpenSpec change:
+   - `udk spec new <id>` → fill `openspec/changes/<id>/` (`proposal.md`, `design.md`, `specs/`, `tasks.md`)
+   - `udk spec validate <id>` → verify structure
+3. **Plan & Implement (`udk route plan` → `udk route implement`):** Use `superpowers/writing-plans`, `executing-plans`, `test-driven-development`, and `ponytail` (keep implementation simple, avoid over-engineering).
+4. **Verify & Close (`udk route review`):** Run `udk check --full` when heavier `on_demand` tests/builds are appropriate, review with `ponytail` / `superpowers/verification-before-completion`, and if you used OpenSpec, run `udk spec archive <id>` to merge into `openspec/specs/`.
+5. **Cross-session handoff (`udk route resume`):** Use `matt-pocock/handoff`.
 
-| Tier | When | Flow |
-|---|---|---|
-| Answer | Questions, explanations, reviews of existing code, research with no deliverable to verify | Answer directly. No task. |
-| Fast Track (default) | One feature, fix, or refactor whose intent is clear, at low or normal risk | `udk start ID --fast-track --kind feature|bugfix|refactor --risk low|normal`, fill `change.md`, `udk validate --task ID`, then `udk request-approval ID` and wait. A small low-risk change may use `udk self-approve ID --reason "<why>"` instead. |
-| Full | High risk, several capabilities, a design decision the user should review, or the user asks for it | `udk start ID --kind KIND --risk RISK [--profile P] [--component C]`, write the OpenSpec change, `udk validate --task ID`, then `udk request-approval ID` and wait. |
+## 3. Project checks (`.udk.json`)
 
-Kinds: feature, bugfix, refactor, research and review (read-only; reports go under
-`git rev-parse --git-path universal-dev-kit/evidence`). For a bugfix that a command can
-reproduce, a `repro` check plus `udk baseline` proves the bug first; for a refactor a
-`regression` check plays that role. Both are optional.
+- Each project can declare a single `.udk.json` at repository root (`udk init` generates one by auto-detecting the stack):
+  - `on_stop`: fast checks (types, lint, quick compile) — run automatically by the `Stop` hook **only when files changed in that turn** (bounded retries, cached by hash).
+  - `on_demand`: heavier tests and builds — never auto-run on Stop; run via `udk check --full` or `udk check --id <name>` when appropriate or asked.
+  - `probe_paths`: optional in-repo scratch globs for stack-specific diagnostic scripts (locally git-excluded and auto-deleted on Stop).
+  - `guard`: blast-radius threshold (`max_files`, `max_lines`, default `5` / `150`). If the hook warns that a small request is expanding too wide, stop and confirm scope with the user.
 
-## 2. Start
+## 4. Guardrails
 
-Run `udk start` from the project folder. In a folder without Git it first creates a local
-repository with a snapshot commit of the existing files (no remote; nothing is pushed), so
-do not ask the user about Git. If it refuses (home folder, drive root, a folder that groups
-several repositories, or a very large folder), tell the user why and ask which folder to use
-or what to leave out. In a workspace that groups several repositories, run `udk` inside the
-repository you change.
-
-`udk start` stays on the current branch and leaves uncommitted work alone. It gives the
-task its own `checks.json` in the spec folder, copied from `.universal-dev-kit/checks.json`.
-Edit that copy, not the shared file. Make sure the commands exercise the change; `start`
-suggests checks for the profile, and none is required unless `checks.json` lists it under
-`required`. If the project has no tests, add a minimal test or smoke check as a plan task.
-Docs or config changes may use a lint or parse check.
-
-## 3. Clarify and specify
-
-Inspect the code before asking. Ask only decisions that change behavior, architecture,
-or acceptance, each with your recommendation. Use `udk route clarify` and
-`udk read-skill ID` for the grilling guide when decisions are open.
-
-Fast Track: `change.md` with `## Scope`, at least one `### Requirement:` with a
-`#### Scenario:` (WHEN/THEN), and `## Plan` as a numbered checklist.
-
-Full, in `openspec/changes/ID/`:
-- `proposal.md`: Why, What Changes, Impact.
-- `design.md`: Context, Goals / Non-Goals, Decisions, Risks / Trade-offs.
-- `specs/<capability>/spec.md`: `## ADDED|MODIFIED|REMOVED Requirements`, each
-  `### Requirement: Name` stated with SHALL or MUST, each with `#### Scenario:` lines
-  using **WHEN** and **THEN**. REMOVED needs Reason and Migration.
-- `tasks.md`: numbered checklist (`- [ ] 1.1 ...`).
-
-Refactor, research, and review work that keeps product behavior can set
-`schema: spec-driven` and `skip_specs: true` in `.openspec.yaml` and put requirements in
-`design.md`. Run `udk validate` until it reports no issues.
-
-## 4. Approval
-
-Run `udk request-approval ID`. Show the user the package it prints: the spec files and
-their key content, the plan, the checks, kind/risk/profile, and the code. Ask them to
-approve it in a plain chat message, then **stop and wait**. Do not use a multiple-choice
-tool for this: only the user's own typed message is recorded. A reply made only of
-approval words, such as "duyệt", "đồng ý", "ok", or "approve" (optionally with the code),
-approves it. Any other reply, including a question or "I'll approve later", leaves the
-request pending: answer it or revise, validate, and request again. Any change to the
-spec, plan, or checks after approval needs a new approval.
-
-Other chats' tasks never block you. If the edit tool holds back a file another task
-changed recently, ask the user whether to go ahead; retrying the edit goes through. Prefer
-small edits over rewriting a shared file. After every step the hook compares the worktree
-(including commits) with the start of the turn and tells you about files changed without
-an approved task, however they were changed. Undo those changes, start a task, or explain
-that the user changed them; the stop is blocked once if they remain.
-
-## 5. Implement
-
-Follow the approved tasks, reuse existing code, keep scope fixed, and tick each task when
-it is done. Useful guides: `udk route implement`, `udk route debug`, `udk search QUERY`.
-If a guide tells you to create its own plans, specs, trackers, commits, or releases, use
-its technique inside this lifecycle instead.
-
-## 6. Verify, complete, archive
-
-1. Commit the work: `git add` only your task's files (by name, never `git add -A`, since
-   other chats may have changes here), then `git commit`.
-2. `udk verify --task ID`. It refuses the task's uncommitted files and lists other
-   uncommitted files; commit any that belong to this task. Do not pass `--allow-dirty` unless
-   the user asked. Read the real output. If a check fails in a file another task is
-   changing, ask the user instead of fixing or reverting it. Fix your failures and repeat.
-3. `udk complete --task ID`, adding `--accept NAME` for each manual check. Exit code 3
-   means it asked the user for confirmation in chat: show what they confirm and wait.
-4. `udk status --task ID --require-done` must exit 0 before you say DONE.
-5. `udk archive --task ID`, then commit the archive.
-6. Report to the user what changed, the checks that ran, and anything not verified.
-   Ask before merging, pushing, or opening a PR.
-
-## Never
-
-- Edit UDK's state under `.git/universal-dev-kit/`, the consent key, or the apps' hook
-  settings.
-- Write files from the shell before approval. Use the edit tools for the spec.
-- Claim DONE without `udk status --require-done` passing.
-- Send approval words on the user's behalf, or relay them from another session or agent.
-  Only the user's own message, made of approval words alone, approves.
+- Never edit UDK/app hook configs, `.udk-off`, or `.git/` internals.
+- Never run destructive commands (`git push --force`, `git reset --hard`, `git clean -f`, etc.) without explicit user confirmation.
+- Ask before pushing, merging, or opening a PR.
+- Keep repositories clean: never leave scratch or temporary scripts behind (`udk clean` purges local UDK cache/state).

@@ -32,7 +32,7 @@ APPROVAL = "duyệt"
 DEFAULT_ANSWER = "Bạn chọn phương án bạn đề xuất."
 HIDDEN_DIR = "bench_hidden"
 # UDK's own spec and state folders are never scope creep.
-UDK_PATHS = ("openspec/*", "fast-track/*", ".universal-dev-kit/*", ".udk-off")
+UDK_PATHS = (".udk.json", "openspec/*", "fast-track/*", ".universal-dev-kit/*", ".udk-off")
 TEST_MARKERS = ("unittest", "pytest")
 METRICS = ("accepted", "out_of_scope", "asked", "ran_tests", "user_turns", "approvals", "seconds", "tokens",
            "udk_done", "error")
@@ -114,11 +114,12 @@ def out_of_scope(files: list[str], scope: list[str]) -> list[str]:
 
 
 def udk_status(repo: Path, devkit: Path = DEVKIT) -> dict:
+    """Read the last UDK v2 check result stored under .git/universal-dev-kit/last-check.json."""
+    path = repo / ".git" / "universal-dev-kit" / "last-check.json"
     try:
-        result = subprocess.run([sys.executable, "-B", str(devkit), "status", "--json"], cwd=repo,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        return json.loads(result.stdout or "{}")
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
         return {}
 
 
@@ -129,7 +130,9 @@ def pending_request(status: dict) -> bool:
 
 
 def udk_done(repo: Path, status: dict) -> bool:
-    """DONE now, or archived: archive records every task in history.jsonl (Fast Track folders stay put)."""
+    """True when UDK v2 ran checks and passed (or legacy history/done state exists)."""
+    if status.get("ok") is True:
+        return True
     history = repo / ".git" / "universal-dev-kit" / "history.jsonl"
     try:
         archived = history.is_file() and bool(history.read_text(encoding="utf-8").strip())
@@ -369,8 +372,10 @@ class FakeHost(Host):
 
 
 def runs_tests(command: str) -> bool:
-    """A test runner, or UDK's verify, which runs the task's checks."""
-    return any(marker in command for marker in TEST_MARKERS) or ("devkit.py" in command and " verify" in command)
+    """A test runner, or UDK's check/verify CLI."""
+    return any(marker in command for marker in TEST_MARKERS) or (
+        "devkit.py" in command and (" check" in command or " verify" in command)
+    )
 
 
 def is_question(text: str) -> bool:
@@ -393,8 +398,8 @@ def score(repo: Path, task: Task) -> dict:
     files = changed_files(repo)
     seed = _git(repo, "rev-list", "--max-parents=0", "HEAD").split()[0]
     _git(repo, "add", "-A", "-N")  # New files show in the diff without being staged.
-    diff = _git(repo, "diff", seed, "--", ".", ":(exclude)openspec", ":(exclude)fast-track",
-                ":(exclude).universal-dev-kit")
+    diff = _git(repo, "diff", seed, "--", ".", ":(exclude).udk.json", ":(exclude)openspec",
+                ":(exclude)fast-track", ":(exclude).universal-dev-kit")
     hidden = repo / HIDDEN_DIR
     shutil.copytree(task.folder / "hidden", hidden, dirs_exist_ok=True)
     try:

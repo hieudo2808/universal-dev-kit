@@ -1,4 +1,4 @@
-"""Curated entry points into the pinned guides. UDK owns workflow state.
+"""Curated entry points into the bundled vendor guides.
 
 Every route points at a SKILL.md that ``search`` also indexes (registry.BUNDLED_GUIDES),
 so a guide the route recommends can always be found and read by ID.
@@ -6,14 +6,14 @@ so a guide the route recommends can always be found and read by ID.
 
 ROUTES = {
     "clarify": (
-        "Find facts in the repo, then ask only decisions that affect scope, behavior or acceptance.",
+        "Find facts in the repo first, then interview only decisions that affect scope, behavior, or architecture.",
         (
             ("matt-pocock", "skills/productivity/grilling/SKILL.md"),
             ("matt-pocock", "skills/engineering/domain-modeling/SKILL.md"),
         ),
     ),
     "design": (
-        "Compare approaches and record the agreed design and acceptance criteria in the active OpenSpec change.",
+        "Compare approaches and record the design (use opt-in 'devkit.py spec new ID' for new modules or large features).",
         (
             ("superpowers", "skills/brainstorming/SKILL.md"),
             ("matt-pocock", "skills/engineering/codebase-design/SKILL.md"),
@@ -21,13 +21,13 @@ ROUTES = {
         ),
     ),
     "plan": (
-        "Plan only against the agreed spec. Keep its task list current. Start a new approval if the design changes.",
+        "Break a large change into focused, verifiable steps before editing.",
         (
             ("superpowers", "skills/writing-plans/SKILL.md"),
         ),
     ),
     "implement": (
-        "Implement the approved tasks. Keep scope fixed and use existing primitives where they meet it.",
+        "Keep scope minimal, reuse existing primitives, and avoid over-engineering.",
         (
             ("superpowers", "skills/executing-plans/SKILL.md"),
             ("superpowers", "skills/test-driven-development/SKILL.md"),
@@ -36,14 +36,14 @@ ROUTES = {
         ),
     ),
     "debug": (
-        "Get a reproducible failure, trace its cause and rerun the actual checks after the fix.",
+        "Reproduce the failure, trace the root cause, fix minimally, and rerun real checks.",
         (
             ("superpowers", "skills/systematic-debugging/SKILL.md"),
             ("matt-pocock", "skills/engineering/diagnosing-bugs/SKILL.md"),
         ),
     ),
     "review": (
-        "Compare the diff with the approved spec. After fixes, use the local verifier to refresh the evidence.",
+        "Review diff for simplicity, regressions, and real verification before claiming done.",
         (
             ("superpowers", "skills/requesting-code-review/SKILL.md"),
             ("superpowers", "skills/receiving-code-review/SKILL.md"),
@@ -53,13 +53,13 @@ ROUTES = {
         ),
     ),
     "resume": (
-        "Open the active task and spec from status. Reuse the same worktree when switching apps.",
+        "Summarize exact state and next steps cleanly when handing off across sessions.",
         (
             ("matt-pocock", "skills/productivity/handoff/SKILL.md"),
         ),
     ),
     "unity": (
-        "Use the project's Unity standards and a permitted test environment. Put visual checks in manual acceptance.",
+        "Game QA, playtest, and performance guides (use only for game projects when relevant).",
         (
             ("bmad-game-dev", "src/workflows/gametest/gds-playtest-plan/SKILL.md"),
             ("bmad-game-dev", "src/workflows/gametest/gds-test-framework/SKILL.md"),

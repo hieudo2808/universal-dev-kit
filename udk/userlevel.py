@@ -1,21 +1,4 @@
-"""User-level hooks and instructions for the desktop apps, so every repository gets the workflow.
-
-| Host | Hooks | Instructions | Skill |
-|---|---|---|---|
-| claude (Claude app, Code tab) | ~/.claude/settings.json | ~/.claude/rules/universal-dev-kit.md | ~/.agents/skills/universal-dev-kit |
-| codex (Codex app) | ~/.codex/hooks.json, [features] hooks in config.toml | block in ~/.codex/AGENTS.md and ~/.agents/AGENTS.md | ~/.agents/skills/universal-dev-kit |
-| antigravity (Antigravity IDE) | plugin ~/.gemini/config/plugins/universal-dev-kit/ | the plugin's rules/AGENTS.md | the plugin's skills/ |
-
-Hook commands start with a bare interpreter name and never with a quoted path: cmd /c and
-PowerShell both reject a command whose first token is quoted. Antigravity runs hooks from the
-plugin folder, so its commands reference a launcher there and need no path at all. Antigravity
-has no per-OS command field, so the interpreter is chosen when the plugin is written: python on
-Windows, where python3 is often only the Microsoft Store alias, and python3 elsewhere. Its rules
-go in rules/AGENTS.md: any other file in rules/ needs a trigger in YAML frontmatter or is ignored.
-
-Every entry is marked as managed and ``remove=True`` takes it out again, leaving the user's own
-entries untouched. This is the only way UDK is installed.
-"""
+"""User-level hooks and instructions for Claude app, Codex app, and Antigravity IDE."""
 
 from __future__ import annotations
 
@@ -27,7 +10,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-MARKER = re.compile(r'devkit\.py"?\s+hook\s+--host\b')  # Current and earlier command forms.
+MARKER = re.compile(r'devkit\.py"?\s+hook\s+--host\b')
 BLOCK_START = "<!-- universal-dev-kit:begin -->"
 BLOCK_END = "<!-- universal-dev-kit:end -->"
 MANAGED_RULE = "<!-- universal-dev-kit: managed file, remove with install-user --remove -->"
@@ -38,14 +21,14 @@ EVENTS = {
         "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
         "PreToolUse": ("Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell", "pre-tool-use"),
-        "PostToolBatch": (None, "step"),  # Once per batch of tool calls, before the next model call.
+        "PostToolBatch": (None, "step"),
         "Stop": (None, "stop"),
     },
     "codex": {
         "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
         "PreToolUse": (f"apply_patch|Edit|Write|{CODEX_SHELL}", "pre-tool-use"),
-        "PostToolUse": (None, "step"),  # Every tool; Codex has no per-batch hook that reaches the model.
+        "PostToolUse": (None, "step"),
         "Stop": (None, "stop"),
     },
 }
@@ -60,7 +43,6 @@ class UserLevelError(Exception):
 
 
 def _short_path(path: Path) -> str:
-    """The Windows 8.3 form of a path, which has no spaces, or the path unchanged."""
     if os.name != "nt":
         return str(path)
     import ctypes
@@ -71,7 +53,6 @@ def _short_path(path: Path) -> str:
 
 
 def _path_arg(path: Path, windows: bool) -> str:
-    # cmd /c mangles quotes once a host escapes the command as one argument, so avoid them on Windows.
     text = path.as_posix()
     if not re.search(r"\s", text):
         return text
@@ -109,7 +90,6 @@ def _hooks(document: dict, kit: Path, host: str, remove: bool) -> dict:
     groups = document.setdefault("hooks", {})
     if not isinstance(groups, dict):
         raise UserLevelError("Unsupported hooks section.")
-    # Drop this kit's entries from every event first, so events UDK no longer uses are cleaned too.
     for event in list(groups):
         entries = groups[event]
         if not isinstance(entries, list):
@@ -149,7 +129,6 @@ def _hooks(document: dict, kit: Path, host: str, remove: bool) -> dict:
 
 
 def _block(path: Path, body: str | None) -> bool:
-    """Add or remove the managed block. Returns whether the file was touched."""
     if not path.exists() and body is None:
         return False
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
@@ -178,25 +157,24 @@ def _codex_features(path: Path, remove: bool) -> None:
         path.write_text(text, encoding="utf-8")
 
 
-CANARY = ("If the context after a user message does not contain \"Universal Dev Kit is active\", tell the user "
-          "that the Universal Dev Kit hooks are not running in this app and suggest `python devkit.py doctor`.")
+CANARY = ('If the context after a user message does not contain "Universal Dev Kit is active", tell the user '
+          'that the Universal Dev Kit hooks are not running in this app and suggest `python devkit.py doctor`.')
 
 
 def _pointer(kit: Path) -> str:
-    return (f"For any task in a Git repository, read and follow "
-            f"`{(kit / 'skills/universal-dev-kit/SKILL.md').as_posix()}` before changing files. "
+    return (f"For tasks in a Git repository, read and follow "
+            f"`{(kit / 'skills/universal-dev-kit/SKILL.md').as_posix()}`. "
             f"Run its CLI as `python \"{(kit / 'devkit.py').as_posix()}\"`. {CANARY}")
 
 
 def _skill(kit: Path) -> str:
-    return ("---\nname: universal-dev-kit\ndescription: Required workflow for every change in a Git repository. "
-            "Classify the request, specify it, get approval in chat, implement, verify, and hand off. "
-            "Use it at the start of every task that could edit files.\n---\n\n"
+    return ("---\nname: universal-dev-kit\ndescription: Lean universal engineering kit for Git repositories: "
+            "project-specific .udk.json checks, guardrails, bundled vendor guides (grilling, superpowers, ponytail), "
+            "and opt-in OpenSpec for new modules or large changes.\n---\n\n"
             f"{_pointer(kit)}\n")
 
 
 def _launcher(kit: Path) -> str:
-    """A launcher inside the plugin folder, so Antigravity's hook commands carry no paths or quotes."""
     return ("# Universal Dev Kit hook launcher for Antigravity, written by install-user.\n"
             "import runpy, sys\n"
             f"KIT = {str(kit)!r}\n"
@@ -207,7 +185,6 @@ def _launcher(kit: Path) -> str:
 
 
 def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
-    """A plugin in Antigravity's global customization root with hooks, rules, and the skill."""
     if remove:
         if (folder / "plugin.json").is_file() and _load(folder / "plugin.json").get("name") == PLUGIN:
             shutil.rmtree(folder)
@@ -230,7 +207,7 @@ def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
     }})
     rules = folder / "rules"
     rules.mkdir(exist_ok=True)
-    (rules / "universal-dev-kit.md").unlink(missing_ok=True)  # Earlier versions; ignored without frontmatter.
+    (rules / "universal-dev-kit.md").unlink(missing_ok=True)
     (rules / "AGENTS.md").write_text(f"# Universal Dev Kit\n\n- {_pointer(kit)}\n", encoding="utf-8")
     skill = folder / "skills" / PLUGIN
     skill.mkdir(parents=True, exist_ok=True)
@@ -238,7 +215,6 @@ def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
 
 
 def _uses_shared_skill(home: Path) -> bool:
-    """Claude or Codex still runs this kit's hooks, so the shared skill must stay."""
     for path in (home / ".claude" / "settings.json", home / ".codex" / "hooks.json"):
         try:
             if MARKER.search(path.read_text(encoding="utf-8-sig")):
@@ -282,7 +258,7 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
             folder = home / ".gemini" / "config" / "plugins" / PLUGIN
             _antigravity(kit, folder, remove)
             files.append(str(folder))
-            if _block(home / ".gemini" / "GEMINI.md", None):  # Earlier versions wrote a block there.
+            if _block(home / ".gemini" / "GEMINI.md", None):
                 files.append(str(home / ".gemini" / "GEMINI.md"))
         changed[host] = files
     skill = home / ".agents" / "skills" / PLUGIN / "SKILL.md"
@@ -290,16 +266,14 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
         if (not _uses_shared_skill(home) and skill.is_file()
                 and (kit / "devkit.py").as_posix() in skill.read_text(encoding="utf-8")):
             shutil.rmtree(skill.parent)
-    elif {"claude", "codex"} & set(hosts):  # Antigravity carries its own copy in the plugin.
+    elif {"claude", "codex"} & set(hosts):
         skill.parent.mkdir(parents=True, exist_ok=True)
         skill.write_text(_skill(kit), encoding="utf-8")
     return {"hosts": changed, "skill": str(skill) if skill.is_file() else None, "removed": remove,
-            "note": "Restart each app. Codex and Antigravity ask you to trust new hooks; Claude may ask you to "
-                    "review hook changes. Disable this kit's own repository with config --disable-repo."}
+            "note": "Restart each app if hooks were newly installed."}
 
 
 def _installed_commands(home: Path) -> dict[str, dict[str, tuple[str, Path | None]]]:
-    """The hook commands each app would run, read from its own config: host -> event -> (command, folder)."""
     found: dict[str, dict[str, tuple[str, Path | None]]] = {}
     windows = os.name == "nt"
     for host, path in (("claude", home / ".claude" / "settings.json"), ("codex", home / ".codex" / "hooks.json")):
@@ -337,20 +311,32 @@ def _installed_commands(home: Path) -> dict[str, dict[str, tuple[str, Path | Non
 
 
 def _probes(host: str, repo: Path) -> list[tuple[str, dict, str]]:
-    """(event, payload, expectation) per app: UDK context on a prompt, a denied edit, valid Stop JSON."""
-    target = str(repo / "app.txt")
+    """(event, payload, expectation) per app: prompt context, protected deny, normal edit allow, clean Stop allow."""
+    protected = str(repo / ".claude" / "settings.json")
+    ordinary = str(repo / "app.txt")
     if host == "antigravity":
         base = {"workspacePaths": [str(repo)], "conversationId": "udk-doctor"}
-        return [("PreInvocation", {**base, "invocationNum": 0, "lastUserInput": "doctor"}, "context"),
-                ("PreToolUse", {**base, "toolCall": {"name": "write_to_file", "args": {"TargetFile": target}}}, "deny"),
-                ("Stop", {**base, "fullyIdle": True, "terminationReason": "model_stop"}, "json")]
+        return [
+            ("PreInvocation", {**base, "invocationNum": 0, "lastUserInput": "doctor"}, "context"),
+            ("PreToolUse", {**base, "toolCall": {"name": "write_to_file", "args": {"TargetFile": protected}}}, "deny"),
+            ("PreToolUse", {**base, "toolCall": {"name": "write_to_file", "args": {"TargetFile": ordinary}}}, "allow"),
+            ("Stop", {**base, "fullyIdle": True, "terminationReason": "model_stop"}, "stop_allow"),
+        ]
     base = {"session_id": "udk-doctor", "cwd": str(repo)}
-    edit = ({"tool_name": "Write", "tool_input": {"file_path": target}} if host == "claude" else
-            {"tool_name": "apply_patch", "tool_input": {"command": "*** Begin Patch\n*** Update File: app.txt\n"
-                                                                   "*** End Patch\n"}})
-    return [("UserPromptSubmit", {**base, "prompt": "doctor"}, "context"),
-            ("PreToolUse", {**base, **edit}, "deny"),
-            ("Stop", {**base, "stop_hook_active": False}, "json")]
+    if host == "claude":
+        deny_edit = {"tool_name": "Write", "tool_input": {"file_path": protected}}
+        allow_edit = {"tool_name": "Write", "tool_input": {"file_path": ordinary}}
+    else:
+        deny_edit = {"tool_name": "apply_patch", "tool_input": {
+            "command": "*** Begin Patch\n*** Update File: .claude/settings.json\n*** End Patch\n"}}
+        allow_edit = {"tool_name": "apply_patch", "tool_input": {
+            "command": "*** Begin Patch\n*** Update File: app.txt\n*** End Patch\n"}}
+    return [
+        ("UserPromptSubmit", {**base, "prompt": "doctor"}, "context"),
+        ("PreToolUse", {**base, **deny_edit}, "deny"),
+        ("PreToolUse", {**base, **allow_edit}, "allow"),
+        ("Stop", {**base, "stop_hook_active": False}, "stop_allow"),
+    ]
 
 
 def _antigravity_version() -> str | None:
@@ -376,18 +362,18 @@ def self_test(home: Path | None = None) -> dict:
             if host not in installed:
                 report["hosts"][host] = {"installed": False, "ok": None, "checks": []}
                 continue
-            checks = []
+            checks_out = []
             for event, payload, expect in _probes(host, repo):
                 command, folder = installed[host].get(event, (None, None))
                 if command is None:
-                    checks.append({"event": event, "ok": False, "detail": "no UDK hook installed for this event"})
+                    checks_out.append({"event": event, "ok": False, "detail": "no UDK hook installed for this event"})
                     continue
                 argv = ["cmd", "/c", command] if os.name == "nt" else ["sh", "-c", command]
                 try:
                     result = subprocess.run(argv, cwd=folder or repo, input=json.dumps(payload), capture_output=True,
                                             text=True, encoding="utf-8", env=environment, timeout=60)
                 except (OSError, subprocess.TimeoutExpired) as error:
-                    checks.append({"event": event, "ok": False, "detail": f"could not run: {error}"})
+                    checks_out.append({"event": event, "ok": False, "detail": f"could not run: {error}"})
                     continue
                 problem = None
                 try:
@@ -399,8 +385,12 @@ def self_test(home: Path | None = None) -> dict:
                 elif reply is not None and expect == "context" and "Universal Dev Kit" not in result.stdout:
                     problem = "the prompt hook returned no UDK context"
                 elif reply is not None and expect == "deny" and '"deny"' not in result.stdout:
-                    problem = "an edit before any task was not denied"
-                checks.append({"event": event, "ok": problem is None, "detail": problem or "ok"})
-            report["hosts"][host] = {"installed": True, "ok": all(check["ok"] for check in checks), "checks": checks}
+                    problem = "an edit to a protected hook file was not denied"
+                elif reply is not None and expect == "allow" and '"deny"' in result.stdout:
+                    problem = "a normal edit was unexpectedly denied"
+                elif reply is not None and expect == "stop_allow" and reply.get("decision") in ("block", "continue"):
+                    problem = "a read-only Stop was unexpectedly blocked"
+                checks_out.append({"event": event, "expect": expect, "ok": problem is None, "detail": problem or "ok"})
+            report["hosts"][host] = {"installed": True, "ok": all(item["ok"] for item in checks_out), "checks": checks_out}
     report["ok"] = all(item["ok"] is not False for item in report["hosts"].values())
     return report

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One local entrypoint for the Universal Dev Kit."""
+"""Universal Dev Kit CLI: project hooks, auto-checks, GC, opt-in OpenSpec, and bundled guides."""
 
 import sys
 
@@ -12,337 +12,84 @@ if __name__ == "__main__" and sys.argv[1:2] == ["hook"]:
     raise SystemExit(hookcli.main(sys.argv[2:]))
 
 import argparse  # noqa: E402
-import hashlib  # noqa: E402
 import json  # noqa: E402
-import os  # noqa: E402
 import shutil  # noqa: E402
-import subprocess  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-from udk import archive, bootstrap, catalog, consent, policy, registry, routes, spec, userlevel, workflow
+from udk import bootstrap, catalog, checks, gc, openspec, registry, routes, userlevel  # noqa: E402
 
 KIT = Path(__file__).resolve().parent
-WORKFLOW_COMMANDS = ("start", "status", "validate", "approve", "request-approval", "self-approve", "baseline",
-                     "verify", "complete", "archive", "cancel")
-POSITIONAL_TASK = {"start", "approve", "request-approval", "self-approve", "cancel"}
-PENDING_EXIT = 3
-
-
-class Pending(Exception):
-    """The user's confirmation in chat is needed before the command can finish."""
-
-
-def _project(path: Path | None = None) -> Path:
-    return workflow.root_from(path or Path.cwd())
-
-
-def _interactive() -> bool:
-    return sys.stdin.isatty() and sys.stderr.isatty()
-
-
-def _confirm(project: Path, action: str, task: str, token: str) -> str:
-    """Return the confirmation source, or ask for it in chat and stop."""
-    if _interactive():
-        print(f"Type {task} to confirm {action}: ", end="", file=sys.stderr, flush=True)
-        if sys.stdin.readline().strip() != task:
-            raise workflow.WorkflowError("Confirmation did not match the task.")
-        return "terminal"
-    if workflow.confirmed(project, token, task):
-        return "chat"
-    workflow.request_confirmation(project, token, action, task=task)
-    raise Pending(f"Show the user exactly what {action} covers and ask them to confirm it in chat "
-                  f"(code {consent.code(token)}). Their next message must agree. Then rerun this command.")
 
 
 def _json(data: object) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False))
 
 
-def _state(data: dict, as_json: bool) -> None:
-    if as_json:
-        _json(data)
-        return
-    print(f"{data['phase'].upper()}  {data.get('task') or '(no task)'}")
-    print(data["message"])
-    if data.get("spec"):
-        print(f"Spec: {data['spec']}")
-    if data.get("approval_source"):
-        print(f"Approved via: {data['approval_source']}")
-    if data.get("pending_request"):
-        pending = data["pending_request"]
-        print(f"Waiting for the user to confirm {pending['label']} (code {pending['code']}).")
-    if data.get("pending_manual"):
-        print(f"Pending manual checks: {', '.join(data['pending_manual'])}")
-    for issue in data.get("issues", ()):
-        print(f"- {issue}")
-    for note in data.get("notes", ()):
-        print(f"Note: {note}")
+def _project(path: Path | None = None) -> Path:
+    return bootstrap.root_from(path)
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    user = commands.add_parser("install-user", help="Install user-level hooks and instructions for a host.")
+
+    user = commands.add_parser("install-user", help="Install or remove user-level hooks and instructions.")
     user.add_argument("--hosts", default="claude,codex,antigravity",
                       help="Comma-separated: claude, codex, antigravity (default: all three).")
-    user.add_argument("--remove", action="store_true", help="Remove the user-level entries instead.")
-    settings = commands.add_parser("config", help="Show or change the user-level settings.")
-    settings.add_argument("--owner", action="append", default=[], help="GitHub owner whose repositories you own.")
+    user.add_argument("--remove", action="store_true", help="Remove user-level UDK entries.")
+
+    settings = commands.add_parser("config", help="Show or update user-level settings.")
+    settings.add_argument("--owner", action="append", default=[], help="GitHub owner (preserved in config).")
     settings.add_argument("--disable-repo", action="append", default=[], type=Path)
     settings.add_argument("--enable-repo", action="append", default=[], type=Path)
     settings.add_argument("--node-runner", choices=(*bootstrap.NODE_RUNNERS, "auto"),
-                          help="Package manager for proposed Node checks; auto follows the project's packageManager or lockfile.")
-    detect = commands.add_parser("detect-checks", help="Propose verification commands for the repository.")
-    detect.add_argument("--project", type=Path)
-    detect.add_argument("--write", action="store_true", help="Write them when checks.json has no commands.")
+                          help="Package manager for auto-detected Node checks.")
 
-    for name in WORKFLOW_COMMANDS:
-        command = commands.add_parser(name)
-        command.add_argument("--project", type=Path)
-        command.add_argument("--json", action="store_true")
-        if name in POSITIONAL_TASK:
-            command.add_argument("positional_task", nargs="?", metavar="task")
-            command.add_argument("--task", help="Task ID, the same as the positional argument.")
-        else:
-            command.add_argument("--task", help="Task ID; required when more than one task is open here.")
-        if name == "start":
-            command.add_argument("--spec", help="Project-relative path to a spec file or OpenSpec change directory.")
-            command.add_argument("--kind", choices=policy.KINDS, help="Task kind (default: feature).")
-            command.add_argument("--risk", choices=policy.RISKS, help="Task risk (default: normal).")
-            command.add_argument("--profile", choices=policy.PROFILES, help="Verification profile (default: default).")
-            command.add_argument("--component", action="append", default=[],
-                                 choices=policy.COMPONENTS,
-                                 help="Affected component. Repeat for multiple components.")
-            command.add_argument("--fast-track", action="store_true", default=None,
-                                 help="Use the short spec (change.md) for a low or normal risk change.")
-            for flag in ("--carry-changes", "--no-branch"):  # Old flags: tasks never switch branches now.
-                command.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
-        elif name == "self-approve":
-            command.add_argument("--reason", required=True, help="Why this low-risk change needs no user review.")
-        elif name == "status":
-            command.add_argument("--require-done", action="store_true", help="Return nonzero unless current state is DONE.")
-        elif name == "verify":
-            command.add_argument("--allow-dirty", action="store_true",
-                                 help="Verify uncommitted changes (only when the user asked for it).")
-        elif name == "complete":
-            command.add_argument("--accept", action="append", default=[], metavar="NAME",
-                                 help="A configured manual check the user confirmed.")
+    init = commands.add_parser("init", help="Auto-detect project checks and write .udk.json at repository root.")
+    init.add_argument("--project", type=Path)
+    init.add_argument("--force", action="store_true", help="Overwrite an existing .udk.json.")
+    init.add_argument("--json", action="store_true")
 
-    commands.add_parser("doctor", help="Show local runtimes, verify bundled sources and test the installed hooks.")
-    route = commands.add_parser("route", help="Bundled guides for a workflow stage.")
+    check = commands.add_parser("check", help="Run project verification checks from .udk.json (or auto-detect).")
+    check.add_argument("--project", type=Path)
+    check.add_argument("--full", action="store_true", help="Run both on_stop and on_demand checks.")
+    check.add_argument("--id", dest="only_id", help="Run a single named check ID.")
+    check.add_argument("--json", action="store_true")
+
+    clean = commands.add_parser("clean", help="Delete transient UDK state, caches, and legacy leftovers.")
+    clean.add_argument("--project", type=Path)
+    clean.add_argument("--repo-only", action="store_true", help="Clean only the repository state, skip UDK_HOME.")
+    clean.add_argument("--json", action="store_true")
+
+    spec = commands.add_parser("spec", help="Opt-in OpenSpec workflow for new modules and large changes.")
+    spec_sub = spec.add_subparsers(dest="spec_action", required=True)
+    for action in ("new", "validate", "archive", "list"):
+        sub = spec_sub.add_parser(action)
+        sub.add_argument("--project", type=Path)
+        sub.add_argument("--json", action="store_true")
+        if action in ("new", "validate", "archive"):
+            sub.add_argument("change_id", metavar="ID")
+        if action == "archive":
+            sub.add_argument("--delete", action="store_true",
+                             help="Delete openspec/changes/ID after merging instead of moving to archive/.")
+
+    commands.add_parser("doctor", help="Check local runtimes, verify vendor SHA-256 integrity, and self-test hooks.")
+
+    route = commands.add_parser("route", help="List curated vendor guides for a stage.")
     route.add_argument("stage", choices=routes.ROUTES)
+
     search = commands.add_parser("search", help="Rank bundled and local skills for a query.")
     search.add_argument("query")
     search.add_argument("--stage", choices=routes.ROUTES)
     search.add_argument("--limit", type=int, default=5)
+
     read = commands.add_parser("read-skill", help="Read a skill by ID from route or search.")
     read.add_argument("reference")
     for command in (search, read):
         command.add_argument("--project", type=Path)
         command.add_argument("--skill-root", type=Path, action="append", default=[])
+
     return parser
-
-
-def _approval_summary(project: Path, data: dict) -> dict:
-    """What the user is approving, for the agent to show verbatim before asking."""
-    location = project / data["spec"]
-    files = sorted(path.relative_to(project).as_posix() for path in location.rglob("*") if path.is_file()) \
-        if location.is_dir() else [data["spec"]]
-    try:
-        checks = json.loads((project / (data.get("checks") or policy.CHECKS)).read_text(encoding="utf-8-sig"))
-        checks = checks.get("commands", []) if isinstance(checks, dict) else []
-    except (OSError, ValueError):
-        checks = []
-    return {"kind": data.get("kind"), "risk": data.get("risk"), "profile": data.get("profile"),
-            "files": files, "checks": checks}
-
-
-def _start(args: argparse.Namespace, project: Path) -> dict:
-    current = workflow.status(project, task=args.task)
-    others = [item for item in workflow.open_tasks(project) if item["task"] != args.task and item["phase"] != "done"]
-    notes = []
-    if current["phase"] in ("idle", "done"):
-        try:
-            if bootstrap.keep_local(project):
-                notes.append("This repository is not yours: UDK files are kept local via .git/info/exclude.")
-            if others:
-                listing = ", ".join(f"{item['task']} ({item['phase'].upper()})" for item in others)
-                notes.append(f"Other tasks are open here ({listing}). They do not block this task; commit only "
-                             "this task's files.")
-            proposal = bootstrap.detect_checks(project)
-            if bootstrap.write_checks(project, proposal):
-                notes.append("Proposed verification commands were written to .universal-dev-kit/checks.json.")
-            notes.extend(proposal["notes"])
-            if proposal["profile_hint"] != "default" and args.profile is None:
-                notes.append(f"This looks like a {proposal['profile_hint']} project: consider --profile "
-                             f"{proposal['profile_hint']}.")
-        except bootstrap.BootstrapError as error:
-            raise workflow.WorkflowError(str(error)) from error
-    relative_spec = args.spec or (
-        f"fast-track/{args.task}" if args.fast_track else f"openspec/changes/{args.task}"
-    )
-    result = workflow.start(project, args.task, relative_spec,
-                            kind=args.kind, risk=args.risk, profile=args.profile,
-                            components=args.component,
-                            fast_track=args.fast_track)
-    if args.spec is None and result["phase"] == "clarify":
-        if args.fast_track:
-            spec.scaffold_fast_track(project, result["task"], result["spec"])
-        else:
-            spec.scaffold(KIT, project, result["task"], result["spec"])
-        workflow.prepare_checks(project, args.task)
-        result = workflow.status(project, task=args.task)
-    if result.get("checks"):
-        notes.append(f"This task's checks are in {result['checks']}; edit that copy, not the shared file. "
-                     "They are part of the approval package.")
-    try:
-        suggested = policy.suggested_checks(result)
-    except policy.PolicyError as error:
-        raise workflow.WorkflowError(str(error)) from error
-    if suggested:
-        notes.append(f"Suggested checks for this profile: {', '.join(suggested)}. Add the ones that fit; none is "
-                     "required.")
-    return {**result, "notes": notes}
-
-
-def _require_committed(project: Path, task: str | None) -> None:
-    """The handoff is committed work, so verification checks that the task's own files are committed."""
-    state = workflow.status(project, task=task)
-    if state.get("kind") in ("research", "review"):
-        return  # Read-only tasks keep the product unchanged; their reports live in Git metadata.
-    own = workflow.own_files(project, task)
-    output = subprocess.run(["git", "-C", str(project), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all"],
-                            capture_output=True, check=True).stdout
-    changed = [os.fsdecode(entry[3:]) for entry in output.split(b"\0") if len(entry) > 3]
-    names = [name for name in changed if name in own]
-    if names:
-        shown = ", ".join(names[:8]) + (" ..." if len(names) > 8 else "")
-        raise workflow.WorkflowError(f"Commit the task's work before verify (git add those files, then git commit): "
-                                     f"{shown}. Use --allow-dirty only if the user asked to verify uncommitted changes.")
-    other = [name for name in changed if not name.startswith(("openspec/", "fast-track/", ".universal-dev-kit/"))]
-    if other:
-        shown = ", ".join(other[:8]) + (" ..." if len(other) > 8 else "")
-        print(f"Universal Dev Kit: not part of this task and not committed: {shown}. If any belongs to this task, "
-              "commit it and verify again.", file=sys.stderr)
-
-
-def _start_project(args: argparse.Namespace) -> tuple[Path, list[str]]:
-    """The repository for a new task. A folder without Git gets a local repository (never pushed)."""
-    where = (args.project or Path.cwd()).resolve()
-    if bootstrap.find_repository(where):
-        return _project(where), []
-    try:
-        root = bootstrap.initialize(where)
-    except bootstrap.BootstrapError as error:
-        raise workflow.WorkflowError(str(error)) from error
-    return root, [f"Created a local Git repository in {root} with a snapshot of the existing files. "
-                  "It has no remote: nothing leaves this machine."]
-
-
-def _several(error: workflow.SeveralTasks, as_json: bool) -> None:
-    if as_json:
-        _json({"phase": "several", "task": None, "message": str(error), "tasks": error.tasks})
-        return
-    print("SEVERAL TASKS OPEN")
-    for item in error.tasks:
-        owner = f", {item['host']} chat" if item.get("host") else ""
-        print(f"- {item['task']}: {item['phase'].upper()}{owner}")
-    print("Pass --task ID to choose one.")
-
-
-def _task_argument(args: argparse.Namespace) -> None:
-    """Commands that name their task take it as the positional argument or as --task."""
-    if args.command not in POSITIONAL_TASK:
-        return
-    given = {value for value in (args.positional_task, args.task) if value}
-    if len(given) != 1:
-        raise workflow.WorkflowError(f"Name one task for {args.command}: {args.command} ID or {args.command} --task ID.")
-    args.task = given.pop()
-
-
-def _workflow_command(args: argparse.Namespace) -> int:
-    created: list[str] = []
-    _task_argument(args)
-    task = getattr(args, "task", None)
-    if args.command == "start":
-        project, created = _start_project(args)
-    elif args.command == "status":
-        try:
-            project = _project(args.project)
-        except workflow.NoRepository as error:
-            note = ("This is the app's scratch folder for this chat, not a project. Work in the project's own folder."
-                    if bootstrap.app_scratch(Path(args.project or Path.cwd())) else str(error))
-            _state({"phase": "idle", "task": None, "spec": None, "repository": None, "message": note}, args.json)
-            return int(args.require_done)
-        try:
-            result = workflow.status(project, task=task)
-        except workflow.SeveralTasks as error:
-            _several(error, args.json)
-            return int(args.require_done)
-        _state(result, args.json)
-        return int(args.require_done and result["phase"] != "done")
-    else:
-        project = _project(args.project)
-    if args.command == "start":
-        result = _start(args, project)
-        result["notes"] = created + list(result.get("notes", []))
-    elif args.command in ("approve", "request-approval"):
-        digest, task, path = workflow.pending_approval(project, args.task, with_context=True)
-        if args.command == "approve" and _interactive():
-            _confirm(project, f"approval of {path} and its verification policy ({digest[:12]})", task, digest)
-            result = workflow.approve(project, args.task, expected=digest, source="terminal")
-        else:
-            result = workflow.request_approval(project, args.task)
-            if result["phase"] == "clarify":
-                result["approval_package"] = _approval_summary(project, result)
-                result["message"] = (
-                    "Show the user the approval package (spec files, plan, checks) and ask them to approve it in "
-                    f"chat (code {result['pending_request']['code']}). Stop and wait: their next message decides."
-                )
-                _state(result, args.json)
-                if not args.json:
-                    _json(result["approval_package"])
-                return PENDING_EXIT
-    elif args.command == "self-approve":
-        result = workflow.approve(project, args.task, source="self", detail=args.reason)
-    elif args.command == "cancel":
-        state = workflow.status(project, task=args.task)
-        if state["phase"] in ("approved", "verified"):
-            # Dropping approved work is the user's call. A draft in clarify can be dropped by the agent.
-            _confirm(project, f"cancellation of task {args.task} (project files will be kept)", args.task,
-                     hashlib.sha256(f"cancel:{args.task}:{state.get('spec')}".encode()).hexdigest())
-        result = workflow.cancel(project, args.task)
-    elif args.command == "verify":
-        if not args.allow_dirty:
-            _require_committed(project, task)
-        result = workflow.verify(project, log_output=sys.stderr if args.json else None, task=task)
-    elif args.command == "baseline":
-        result = workflow.capture_baseline(project, log_output=sys.stderr if args.json else None, task=task)
-    elif args.command == "validate":
-        result = workflow.validate(project, task)
-    elif args.command == "complete":
-        attestations = tuple(args.accept)
-        if args.accept:
-            token, owner, _ = workflow.pending_completion(project, attestations, with_context=True, task=task)
-            _confirm(project, f"the manual checks {', '.join(args.accept)}", owner, token)
-            result = workflow.complete(project, attestations, expected=token, task=task)
-        else:
-            result = workflow.complete(project, task=task)
-    elif args.command == "archive":
-        result = archive.archive(project, task)
-    else:
-        result = workflow.status(project, task=task)
-    _state(result, args.json)
-    return int(args.command == "validate" and bool(result.get("issues")))
-
-
-def _capability_command(args: argparse.Namespace) -> dict:
-    target = _project(args.project)
-    roots = args.skill_root
-    if args.command == "read-skill":
-        return registry.read_skill(KIT, target, args.reference, skill_roots=roots)
-    return registry.search(KIT, target, args.query, stage=args.stage,
-                           limit=args.limit, skill_roots=roots, candidates=routes.candidates(args.stage))
 
 
 def _config(args: argparse.Namespace) -> None:
@@ -359,7 +106,108 @@ def _config(args: argparse.Namespace) -> None:
         value["node_runner"] = args.node_runner
     if args.owner or args.disable_repo or args.enable_repo or args.node_runner:
         bootstrap.save_config(value)
-    _json({"config": str(consent.home() / "config.json"), **value})
+    _json({"config": str(gc.home() / "config.json"), **value})
+
+
+def _init(args: argparse.Namespace) -> int:
+    root = _project(args.project)
+    path, proposal, written = checks.write_init_config(root, force=args.force)
+    payload = {"path": str(path), "written": written, **proposal}
+    if args.json:
+        _json(payload)
+        return 0
+    if written:
+        print(f"Wrote {path}")
+    else:
+        print(f"{path} already exists (pass --force to overwrite).")
+    for note in proposal.get("notes", ()):
+        print(f"Note: {note}")
+    return 0
+
+
+def _check(args: argparse.Namespace) -> int:
+    root = _project(args.project)
+    mode = "full" if args.full else "stop"
+    report = checks.run_checks(root, mode=mode, only_id=args.only_id, use_cache=False)
+    if args.json:
+        _json(report)
+        return 0 if report["ok"] else 1
+    if not report["results"]:
+        print("No checks configured for this mode. Run 'devkit.py init' to configure .udk.json.")
+        return 0
+    for item in report["results"]:
+        status = "PASS" if item["ok"] else ("TIMEOUT" if item.get("timed_out") else f"FAIL ({item.get('exit_code')})")
+        print(f"[{status}] {item['id']} ({item['duration']}s): {' '.join(item['cmd'])}")
+        if not item["ok"] and item.get("output"):
+            print(checks.tail_lines(item["output"]))
+    return 0 if report["ok"] else 1
+
+
+def _clean(args: argparse.Namespace) -> int:
+    root = bootstrap.find_repository((args.project or Path.cwd()).resolve())
+    result = gc.clean(root, include_home=not args.repo_only)
+    if args.json:
+        _json(result)
+    else:
+        print(f"Cleaned repo items: {result['repo']}, home items: {result['home']}.")
+    return 0
+
+
+def _spec(args: argparse.Namespace) -> int:
+    root = _project(args.project)
+    if args.spec_action == "list":
+        changes = openspec.list_changes(root)
+        if args.json:
+            _json({"changes": changes})
+        else:
+            print("\n".join(changes) if changes else "No active OpenSpec changes.")
+        return 0
+    if args.spec_action == "new":
+        result = openspec.scaffold(KIT, root, args.change_id)
+        if args.json:
+            _json(result)
+        else:
+            print(f"Created {result['path']}: {', '.join(result['files'])}")
+        return 0
+    if args.spec_action == "validate":
+        result = openspec.validate(root, args.change_id)
+        if args.json:
+            _json(result)
+        else:
+            print(f"{'VALID' if result['valid'] else 'INVALID'}  {result['path']}")
+            for issue in result["issues"]:
+                print(f"- {issue}")
+        return 0 if result["valid"] else 1
+    result = openspec.archive(root, args.change_id, delete_change=args.delete)
+    if args.json:
+        _json(result)
+    else:
+        merged = ", ".join(result["merged"]) or "no deltas"
+        where = "deleted" if result["deleted"] else f"archived to {result['archived_to']}"
+        print(f"Archived {result['id']} ({merged}; {where}).")
+    return 0
+
+
+def _doctor() -> int:
+    hooks_report = userlevel.self_test()
+    _json({
+        "python": sys.executable,
+        "git": shutil.which("git"),
+        "cli_on_path": {
+            name: shutil.which(name) for name in ("codex", "claude", "agy", "antigravity-ide", "node", *bootstrap.NODE_RUNNERS)
+        },
+        "user_home": str(gc.home()),
+        "verified_sources": catalog.check_sources(KIT),
+        "apps": hooks_report["hosts"],
+        "antigravity_version": hooks_report["antigravity_version"],
+        "apps_ok": hooks_report["ok"],
+    })
+    if not hooks_report["ok"]:
+        failing = [name for name, item in hooks_report["hosts"].items() if item["ok"] is False]
+        print(f"Universal Dev Kit: hooks failing for {', '.join(failing)}. Reinstall with install-user and restart.",
+              file=sys.stderr)
+        return 1
+    return 0
 
 
 def main() -> int:
@@ -369,52 +217,35 @@ def main() -> int:
     args = _parser().parse_args()
     try:
         command = args.command
-        if command in WORKFLOW_COMMANDS:
-            return _workflow_command(args)
-        elif command == "install-user":
+        if command == "install-user":
             hosts = tuple(dict.fromkeys(name.strip().lower() for name in args.hosts.split(",")))
             _json(userlevel.install(KIT, hosts, remove=args.remove))
         elif command == "config":
             _config(args)
-        elif command == "detect-checks":
-            project = _project(args.project)
-            proposal = bootstrap.detect_checks(project)
-            proposal["written"] = bootstrap.write_checks(project, proposal) if args.write else False
-            _json(proposal)
+        elif command == "init":
+            return _init(args)
+        elif command == "check":
+            return _check(args)
+        elif command == "clean":
+            return _clean(args)
+        elif command == "spec":
+            return _spec(args)
         elif command == "doctor":
-            hooks_report = userlevel.self_test()
-            _json({
-                "python": sys.executable,
-                "git": shutil.which("git"),
-                "cli_on_path": {
-                    name: shutil.which(name) for name in ("codex", "claude", "agy", "antigravity-ide", "node", *bootstrap.NODE_RUNNERS)
-                },
-                "user_home": str(consent.home()),
-                "verified_sources": catalog.check_sources(KIT),
-                "apps": hooks_report["hosts"],
-                "antigravity_version": hooks_report["antigravity_version"],
-                "apps_ok": hooks_report["ok"],
-            })
-            if not hooks_report["ok"]:
-                failing = [name for name, item in hooks_report["hosts"].items() if item["ok"] is False]
-                print(f"Universal Dev Kit: hooks failing for {', '.join(failing)}. See 'apps' above; reinstall with "
-                      "install-user and restart the app.", file=sys.stderr)
-                return 1
-        elif command in {"search", "read-skill"}:
-            _json(_capability_command(args))
+            return _doctor()
         elif command == "route":
             description, guides = routes.ROUTES[args.stage]
             print(description)
             for source, path in guides:
                 print(f"{source}\t{path}")
-    except Pending as pending:
-        if getattr(args, "json", False):
-            _json({"pending": str(pending)})
-        else:
-            print(f"Universal Dev Kit: {pending}", file=sys.stderr)
-        return PENDING_EXIT
-    except (workflow.WorkflowError, registry.RegistryError, userlevel.UserLevelError,
-            ValueError, *catalog.ERRORS) as exc:
+        elif command in {"search", "read-skill"}:
+            target = _project(args.project)
+            if command == "read-skill":
+                _json(registry.read_skill(KIT, target, args.reference, skill_roots=args.skill_root))
+            else:
+                _json(registry.search(KIT, target, args.query, stage=args.stage, limit=args.limit,
+                                      skill_roots=args.skill_root, candidates=routes.candidates(args.stage)))
+    except (bootstrap.BootstrapError, checks.CheckError, openspec.OpenSpecError,
+            registry.RegistryError, userlevel.UserLevelError, ValueError, *catalog.ERRORS) as exc:
         if getattr(args, "json", False):
             _json({"error": str(exc)})
         else:

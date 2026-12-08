@@ -1,0 +1,27 @@
+{
+  "probe_paths": [".udk-probe/**"],
+  "guard": {
+    "max_files": 8,
+    "max_lines": 300
+  },
+  "on_stop": [
+    {
+      "id": "syntax",
+      "cmd": ["python", "-B", "-m", "compileall", "-q", "devkit.py", "udk"],
+      "match": ["**/*.py"],
+      "timeout": 20
+    }
+  ],
+  "on_demand": [
+    {
+      "id": "test",
+      "cmd": ["python", "-B", "-m", "unittest", "discover", "-s", "tests"],
+      "timeout": 300
+    },
+    {
+      "id": "doctor",
+      "cmd": ["python", "-B", "devkit.py", "doctor"],
+      "timeout": 60
+    }
+  ]
+}
