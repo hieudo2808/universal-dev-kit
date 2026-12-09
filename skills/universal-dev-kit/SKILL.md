@@ -34,11 +34,31 @@ The 7 core vendor skills (`grilling`, `brainstorming`, `writing-plans`, `systema
 
 ## 3. Project checks (`.udk.json`)
 
-- Each project can declare a single `.udk.json` at repository root (`udk init` generates one by auto-detecting the stack):
-  - `on_stop`: fast checks (types, lint, quick compile) — run automatically by the `Stop` hook **only when files changed in that turn** (bounded retries, cached by hash).
-  - `on_demand`: heavier tests and builds — never auto-run on Stop; run via `udk check --full` or `udk check --id <name>` when appropriate or asked.
-  - `probe_paths`: optional in-repo scratch globs for stack-specific diagnostic scripts (locally git-excluded and auto-deleted on Stop).
-  - `guard`: blast-radius threshold (`max_files`, `max_lines`, default `5` / `150`). If the hook warns that a small request is expanding too wide, stop and confirm scope with the user.
+Each repository can declare a single `.udk.json` at repository root:
+
+```json
+{
+  "probe_paths": [".udk-probe/**"],
+  "guard": { "max_files": 5, "max_lines": 150 },
+  "max_retries": 2,
+  "on_stop": [
+    { "id": "typecheck", "cmd": ["pnpm", "run", "typecheck"], "match": ["**/*.ts"], "timeout": 30 }
+  ],
+  "on_demand": [
+    { "id": "test", "cmd": ["pnpm", "test"], "timeout": 300 }
+  ]
+}
+```
+
+- **How to create or update `.udk.json`:**
+  - Do **not** create `.udk.json` during pure Q&A / read-only turns.
+  - When the user asks to configure checks — or when starting real edits in a repo without `.udk.json` that has clear check commands (in `package.json`, `pyproject.toml`, `Makefile`, `AGENTS.md`, etc.) — run `udk init` to scaffold `.udk.json`, then fill or refine `on_stop`, `on_demand`, and `probe_paths` to match the project's actual toolchain (ask briefly before adding `.udk.json` to someone else's repo).
+  - **`on_stop` (fast only, < 30–45s):** typecheck, lint, syntax/compile check, or quick targeted checks. Runs automatically on `Stop` **only when files changed in that turn** (cached by hash, up to `max_retries`). **Never** put multi-minute builds, full E2E, or heavy engine test suites in `on_stop`.
+  - **`on_demand` (heavy):** full test suites, integration/E2E tests, production builds. Never auto-run on `Stop`; run via `udk check --full` or `udk check --id <name>` when appropriate or asked.
+  - **`match` & `cwd` (optional per command):** `match` filters by changed-file globs (omit to run on any changed file); `cwd` sets a repo-relative working directory (useful for monorepos).
+  - **`probe_paths`:** repo-relative globs for stack-specific diagnostic scripts that must live inside the project tree (locally excluded via `.git/info/exclude` and auto-deleted on `Stop`).
+  - **`guard`:** blast-radius warning threshold (`max_files`, `max_lines`, default `5` / `150`, or `false` to disable). If the hook warns during a small/narrow request, stop and confirm scope with the user.
+  - **Never** weaken or delete `.udk.json` checks just to bypass a failing `Stop` hook — fix the underlying issue or report it honestly.
 
 ## 4. Guardrails & hygiene
 
