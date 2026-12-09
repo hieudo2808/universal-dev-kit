@@ -566,7 +566,7 @@ def _stop(host: str, root: Path | None, payload: dict) -> dict:
     return _allow(host)
 
 
-def _guidance(root: Path | None, payload: dict | None = None) -> str:
+def _guidance(root: Path | None, payload: dict | None = None, *, first_turn: bool = True) -> str:
     if root is None:
         found = bootstrap.find_repository(_context(payload or {}, Path.cwd()))
         if found is not None and bootstrap.disabled(found):
@@ -596,8 +596,8 @@ def _guidance(root: Path | None, payload: dict | None = None) -> str:
             parts.append(f"On-demand checks: {', '.join(demand_ids)} (run via 'devkit.py check --full' when needed).")
         if cfg["probe_paths"]:
             parts.append(f"Auto-cleaned probe_paths: {', '.join(cfg['probe_paths'])}.")
-    else:
-        parts.append("No .udk.json yet (use 'devkit.py init' to create project check config).")
+    elif first_turn:
+        parts.append("No .udk.json yet (run 'devkit.py init' once to configure project checks).")
 
     active_specs = openspec.list_changes(root)
     if active_specs:
@@ -609,6 +609,10 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     if host == "antigravity" and payload.get("invocationNum", 0) != 0:
         return _step(host, root, payload)
     session = session_of(payload)
+    first_turn = True
+    if root is not None and (root / ".git").exists():
+        turn_path, existing = _read_turn(root, session)
+        first_turn = existing is None
     try:
         _session_file(session).unlink(missing_ok=True)
     except OSError:
@@ -616,7 +620,7 @@ def _prompt(host: str, root: Path | None, payload: dict) -> dict:
     gc.sweep(root)
     for place in _watched(payload, root):
         remember_turn(place, session)
-    return _context_reply(host, "prompt", _guidance(root, payload))
+    return _context_reply(host, "prompt", _guidance(root, payload, first_turn=first_turn))
 
 
 # ---------------------------------------------------------------------------------------------

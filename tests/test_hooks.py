@@ -192,8 +192,12 @@ class HookTests(unittest.TestCase):
     def test_turned_off_repository_is_announced_and_skipped(self):
         payload = {"cwd": str(self.root), "prompt": "hello", "session_id": "off-test"}
         enabled = hooks.handle("claude", "prompt", hooks.repository(self.root), payload)
-        self.assertIn("Universal Dev Kit is active. Follow the universal-dev-kit skill.",
-                      enabled["hookSpecificOutput"]["additionalContext"])
+        ctx1 = enabled["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Universal Dev Kit is active. Follow the universal-dev-kit skill.", ctx1)
+        self.assertIn("No .udk.json yet", ctx1)
+        # Second turn in the same session does not repeat the "No .udk.json yet" hint.
+        ctx2 = hooks.handle("claude", "prompt", hooks.repository(self.root), payload)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn("No .udk.json yet", ctx2)
         (self.root / ".udk-off").write_text("", encoding="utf-8")
         self.assertIsNone(hooks.repository(self.root))
         for event in ("prompt", "session-start"):

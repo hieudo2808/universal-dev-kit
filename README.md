@@ -20,7 +20,7 @@ python devkit.py install-user
 python devkit.py doctor
 ~~~
 
-Chọn app cụ thể bằng `--hosts claude,codex,antigravity`. Gỡ sạch bằng `python devkit.py install-user --remove`.
+Lệnh `install-user` tự đăng ký hook và cài **7 skill lõi từ `vendor/`** ở cấp user (`~/.agents/skills/` cho Codex & Antigravity, `~/.claude/skills/` cho Claude — không đụng vào thư mục dự án): `grilling`, `brainstorming`, `writing-plans`, `systematic-debugging`, `verification-before-completion`, `ponytail`, `ponytail-review`. Chọn app cụ thể bằng `--hosts claude,codex,antigravity`. Gỡ sạch bằng `python devkit.py install-user --remove`.
 Tắt UDK cho một repo cụ thể: tạo file `.udk-off` ở gốc repo hoặc chạy `python devkit.py config --disable-repo PATH`.
 
 ## Cấu hình dự án (`.udk.json`)

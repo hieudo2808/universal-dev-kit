@@ -198,10 +198,17 @@ def _skill_name(path):
     return (name[1].strip().strip("'\"") if name else "") or path.parent.name
 
 
+MANAGED_SKILL_MARKER = "<!-- universal-dev-kit: managed skill,"
+
+
 def _skill(path, source, relative, status, hosts, policy, warnings):
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE:
             raise ValueError
+        if status == "discovered":
+            with path.open(encoding="utf-8-sig", errors="replace") as stream:
+                if MANAGED_SKILL_MARKER in stream.read(4096):
+                    return None  # Managed mirror of a bundled vendor skill; canonical entry is already bundled.
         return _entry("skill", _skill_name(path), source, path, relative, status, hosts, policy)
     except (OSError, ValueError):
         warnings.append(f"Capability discovery skipped unreadable skill: {path}")
@@ -489,11 +496,19 @@ def search(kit, project, query, *, stage=None, limit=5, candidates=None, home=No
 
 def read_skill(kit, project, reference, *, home=None, skill_roots=()):
     listing = discover(kit, project, home=home, skill_roots=skill_roots)
-    query = reference.strip().casefold()
+    query = reference.strip().replace("\\", "/").casefold()
     skills = [item for item in listing["entries"] if item["kind"] == "skill"]
-    exact = [item for item in skills if item["id"].casefold() == query]
+    exact = [
+        item for item in skills
+        if query in {item["id"].casefold(), f"{item['source']}/{item['relative']}".casefold()}
+    ]
     matches = exact or [
-        item for item in skills if query in {item["name"].casefold(), f"{item['source']}:{item['name']}".casefold()}
+        item for item in skills
+        if query in {
+            item["name"].casefold(),
+            f"{item['source']}:{item['name']}".casefold(),
+            f"{item['source']}/{item['name']}".casefold(),
+        }
     ]
     if len(matches) != 1:
         choices = ", ".join(item["id"] for item in matches)

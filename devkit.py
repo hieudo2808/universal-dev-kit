@@ -168,6 +168,8 @@ def _spec(args: argparse.Namespace) -> int:
             _json(result)
         else:
             print(f"Created {result['path']}: {', '.join(result['files'])}")
+            print("Note: Keep OpenSpec headings and keywords in English (## Why, ## What Changes, ## Impact, "
+                  "## Context, ## Goals / Non-Goals, ## Decisions, ## Risks / Trade-offs, SHALL/MUST, WHEN/THEN).")
         return 0
     if args.spec_action == "validate":
         result = openspec.validate(root, args.change_id)
@@ -236,7 +238,7 @@ def main() -> int:
             description, guides = routes.ROUTES[args.stage]
             print(description)
             for source, path in guides:
-                print(f"{source}\t{path}")
+                print(f"{source}:{path}")
         elif command in {"search", "read-skill"}:
             target = _project(args.project)
             if command == "read-skill":

@@ -130,21 +130,30 @@ class GcTests(unittest.TestCase):
             rdir = gc.repo_dir(repo)
             old_turn = rdir / "turns" / "old.json"
             fresh_turn = rdir / "turns" / "fresh.json"
-            legacy_task = rdir / "tasks" / "stale.json"
+            # Legacy v1 files with brand-new mtime must STILL be purged immediately by sweep.
+            legacy_task = rdir / "tasks" / "checks" / "abc" / "1.log"
+            legacy_audit = rdir / "audit.jsonl"
+            legacy_notes = rdir / "notes.jsonl"
+            legacy_starters = rdir / "starters" / "x.md"
+            legacy_secret = home / "secret"
             old_session = home / "sessions" / "old.json"
-            for p in (old_turn, fresh_turn, legacy_task, old_session):
+            for p in (old_turn, fresh_turn, legacy_task, legacy_audit, legacy_notes, legacy_starters, legacy_secret, old_session):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text("{}", encoding="utf-8")
             ancient = time.time() - 10 * 24 * 3600
-            for p in (old_turn, legacy_task, old_session):
+            for p in (old_turn, old_session):
                 os.utime(p, (ancient, ancient))
 
             with patch.dict(os.environ, {"UDK_HOME": str(home)}):
                 result = gc.sweep(repo, force=True)
-                self.assertGreaterEqual(result["repo"], 2)
-                self.assertGreaterEqual(result["home"], 1)
+                self.assertGreaterEqual(result["repo"], 4)
+                self.assertGreaterEqual(result["home"], 2)
                 self.assertFalse(old_turn.exists())
-                self.assertFalse(legacy_task.exists())
+                self.assertFalse((rdir / "tasks").exists())
+                self.assertFalse(legacy_audit.exists())
+                self.assertFalse(legacy_notes.exists())
+                self.assertFalse((rdir / "starters").exists())
+                self.assertFalse(legacy_secret.exists())
                 self.assertFalse(old_session.exists())
                 self.assertTrue(fresh_turn.exists())
 
@@ -198,8 +207,22 @@ class UserLevelInstallAndDoctorTests(unittest.TestCase):
     def test_install_self_test_and_remove_all_three_hosts(self):
         with tempfile.TemporaryDirectory(prefix="udk-user-") as temp:
             home = Path(temp)
+            # Pre-existing unmanaged user skill must never be overwritten or removed.
+            custom = home / ".agents" / "skills" / "ponytail" / "SKILL.md"
+            custom.parent.mkdir(parents=True, exist_ok=True)
+            custom.write_text("---\nname: ponytail\n---\nMy custom skill\n", encoding="utf-8")
+
             installed = userlevel.install(KIT, ("claude", "codex", "antigravity"), home=home)
             self.assertEqual(set(installed["hosts"]), {"claude", "codex", "antigravity"})
+            # No duplicate SessionStart hook on Claude or Codex.
+            self.assertNotIn("SessionStart", json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"])
+            self.assertNotIn("SessionStart", json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))["hooks"])
+            # Curated vendor skills installed natively in both ~/.agents/skills and ~/.claude/skills.
+            for name in ("grilling", "brainstorming", "writing-plans", "systematic-debugging",
+                         "verification-before-completion", "ponytail-review"):
+                self.assertTrue((home / ".agents" / "skills" / name / "SKILL.md").is_file(), name)
+                self.assertTrue((home / ".claude" / "skills" / name / "SKILL.md").is_file(), name)
+            self.assertEqual(custom.read_text(encoding="utf-8"), "---\nname: ponytail\n---\nMy custom skill\n")
 
             report = userlevel.self_test(home=home)
             self.assertTrue(report["ok"], json.dumps(report, indent=2))
@@ -207,14 +230,27 @@ class UserLevelInstallAndDoctorTests(unittest.TestCase):
                 self.assertTrue(report["hosts"][host]["installed"])
                 self.assertTrue(report["hosts"][host]["ok"], report["hosts"][host])
 
-            # Removing one host keeps shared skill while the other still uses it.
+            # Removing Claude removes ~/.claude/skills/ managed entries but keeps shared ~/.agents/skills/.
             userlevel.install(KIT, ("claude",), remove=True, home=home)
-            self.assertTrue((home / ".agents" / "skills" / "universal-dev-kit" / "SKILL.md").is_file())
+            self.assertTrue((home / ".agents" / "skills" / "grilling" / "SKILL.md").is_file())
+            self.assertFalse((home / ".claude" / "skills" / "grilling").exists())
 
-            # Removing remaining hosts cleans everything cleanly.
+            # Removing remaining hosts cleans all managed skills while keeping the user's custom skill intact.
             userlevel.install(KIT, ("codex", "antigravity"), remove=True, home=home)
             self.assertFalse((home / ".agents" / "skills" / "universal-dev-kit").exists())
+            self.assertFalse((home / ".agents" / "skills" / "grilling").exists())
+            self.assertTrue(custom.is_file())
             self.assertFalse((home / ".gemini" / "config" / "plugins" / "universal-dev-kit").exists())
+
+    def test_route_prints_direct_id_and_read_skill_accepts_slash_shorthand(self):
+        route = _cli(KIT, "route", "clarify")
+        self.assertEqual(route.returncode, 0, route.stderr)
+        self.assertIn("matt-pocock:skills/productivity/grilling/SKILL.md", route.stdout)
+        read = _cli(KIT, "read-skill", "matt-pocock/grilling")
+        self.assertEqual(read.returncode, 0, read.stderr)
+        data = json.loads(read.stdout)
+        self.assertEqual(data["entry"]["id"], "matt-pocock:skills/productivity/grilling/SKILL.md")
+        self.assertIn("design tree", data["content"])
 
 
 if __name__ == "__main__":

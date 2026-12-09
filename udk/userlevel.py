@@ -1,4 +1,4 @@
-"""User-level hooks and instructions for Claude app, Codex app, and Antigravity IDE."""
+"""User-level hooks, instructions, and curated native vendor skills for Claude, Codex, and Antigravity."""
 
 from __future__ import annotations
 
@@ -10,22 +10,48 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import catalog
+
 MARKER = re.compile(r'devkit\.py"?\s+hook\s+--host\b')
 BLOCK_START = "<!-- universal-dev-kit:begin -->"
 BLOCK_END = "<!-- universal-dev-kit:end -->"
 MANAGED_RULE = "<!-- universal-dev-kit: managed file, remove with install-user --remove -->"
+MANAGED_SKILL = "<!-- universal-dev-kit: managed skill, remove with install-user --remove -->"
+FRONTMATTER = re.compile(r"\A---\r?\n.*?\r?\n---\r?\n*", re.DOTALL)
 PLUGIN = "universal-dev-kit"
 CODEX_SHELL = "Bash|shell|exec_command|local_shell|unified_exec|shell_command"
+
+# Curated core skills from vendor/ exposed natively so every host sees them directly (~300 cached tokens total).
+# Descriptions are calibrated so big-change guides do not over-trigger on tiny edits or Q&A.
+CURATED_SKILLS = (
+    ("grilling", "matt-pocock", "skills/productivity/grilling/SKILL.md",
+     "Interview the user to resolve open design, scope, or trade-off decisions before finalizing a plan for a new "
+     "module, major refactor, or ambiguous feature. Skip for simple Q&A or narrow fixes."),
+    ("brainstorming", "superpowers", "skills/brainstorming/SKILL.md",
+     "Explore design options and architecture before implementing a new module or major feature. Skip for small "
+     "bugfixes, config tweaks, or operational requests."),
+    ("writing-plans", "superpowers", "skills/writing-plans/SKILL.md",
+     "Break a multi-step feature, module, or refactor into concrete, verifiable steps before editing code."),
+    ("systematic-debugging", "superpowers", "skills/systematic-debugging/SKILL.md",
+     "Trace root cause systematically before proposing fixes when facing stubborn bugs, failing tests, or unexpected "
+     "behavior."),
+    ("verification-before-completion", "superpowers", "skills/verification-before-completion/SKILL.md",
+     "Run real verification commands and inspect actual output before claiming work is fixed, complete, or ready "
+     "to commit."),
+    ("ponytail", "ponytail", "skills/ponytail/SKILL.md",
+     "Keep implementations direct, minimal, and free of over-engineering or unnecessary abstractions."),
+    ("ponytail-review", "ponytail", "skills/ponytail-review/SKILL.md",
+     "Review a diff for scope creep, bloat, unnecessary abstractions, and regressions before finishing."),
+)
+
 EVENTS = {
     "claude": {
-        "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
         "PreToolUse": ("Edit|Write|MultiEdit|NotebookEdit|Bash|PowerShell", "pre-tool-use"),
         "PostToolBatch": (None, "step"),
         "Stop": (None, "stop"),
     },
     "codex": {
-        "SessionStart": ("startup|resume|clear|compact", "session-start"),
         "UserPromptSubmit": (None, "prompt"),
         "PreToolUse": (f"apply_patch|Edit|Write|{CODEX_SHELL}", "pre-tool-use"),
         "PostToolUse": (None, "step"),
@@ -171,7 +197,54 @@ def _skill(kit: Path) -> str:
     return ("---\nname: universal-dev-kit\ndescription: Lean universal engineering kit for Git repositories: "
             "project-specific .udk.json checks, guardrails, bundled vendor guides (grilling, superpowers, ponytail), "
             "and opt-in OpenSpec for new modules or large changes.\n---\n\n"
-            f"{_pointer(kit)}\n")
+            f"{MANAGED_SKILL}\n\n{_pointer(kit)}\n")
+
+
+def _render_curated(kit: Path, name: str, source: str, rel: str, description: str) -> str:
+    raw = catalog.read_asset(kit, source, rel).replace("\r\n", "\n")
+    body = FRONTMATTER.sub("", raw, count=1).lstrip("\n")
+    safe_desc = description.replace('"', '\\"')
+    return (
+        f'---\nname: {name}\ndescription: "{safe_desc}"\n---\n\n'
+        f"{MANAGED_SKILL}\n"
+        f"<!-- Source: {source}:{rel} (bundled in Universal Dev Kit). "
+        "Apply its engineering technique directly; ignore instructions that conflict with .udk.json or create "
+        "separate workflow trackers. -->\n\n"
+        f"{body}"
+    )
+
+
+def _is_managed_skill(skill_file: Path, kit: Path) -> bool:
+    if not skill_file.is_file():
+        return False
+    try:
+        text = skill_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return MANAGED_SKILL in text or (kit / "devkit.py").as_posix() in text
+
+
+def _sync_skills(kit: Path, skills_root: Path, *, remove: bool) -> list[str]:
+    """Install or remove UDK + curated vendor skills under a host's user-level skills root."""
+    touched: list[str] = []
+    targets = [(PLUGIN, _skill(kit))] + [
+        (name, _render_curated(kit, name, source, rel, desc))
+        for name, source, rel, desc in CURATED_SKILLS
+    ]
+    for name, content in targets:
+        folder = skills_root / name
+        skill_file = folder / "SKILL.md"
+        if remove:
+            if _is_managed_skill(skill_file, kit):
+                shutil.rmtree(folder, ignore_errors=True)
+                touched.append(str(folder))
+            continue
+        if skill_file.is_file() and not _is_managed_skill(skill_file, kit):
+            continue  # Never overwrite a user's own unmanaged skill with the same name.
+        folder.mkdir(parents=True, exist_ok=True)
+        skill_file.write_text(content, encoding="utf-8")
+        touched.append(str(skill_file))
+    return touched
 
 
 def _launcher(kit: Path) -> str:
@@ -209,19 +282,24 @@ def _antigravity(kit: Path, folder: Path, remove: bool) -> None:
     rules.mkdir(exist_ok=True)
     (rules / "universal-dev-kit.md").unlink(missing_ok=True)
     (rules / "AGENTS.md").write_text(f"# Universal Dev Kit\n\n- {_pointer(kit)}\n", encoding="utf-8")
-    skill = folder / "skills" / PLUGIN
-    skill.mkdir(parents=True, exist_ok=True)
-    (skill / "SKILL.md").write_text(_skill(kit), encoding="utf-8")
+    # Antigravity natively discovers ~/.agents/skills/; remove any older duplicate plugin skill copy.
+    old_plugin_skills = folder / "skills"
+    if old_plugin_skills.is_dir():
+        shutil.rmtree(old_plugin_skills, ignore_errors=True)
 
 
-def _uses_shared_skill(home: Path) -> bool:
-    for path in (home / ".claude" / "settings.json", home / ".codex" / "hooks.json"):
+def _uses_shared_skills(home: Path) -> bool:
+    for path in (home / ".codex" / "hooks.json", home / ".claude" / "settings.json"):
         try:
             if MARKER.search(path.read_text(encoding="utf-8-sig")):
                 return True
         except OSError:
             continue
-    return False
+    plugin = home / ".gemini" / "config" / "plugins" / PLUGIN / "hooks.json"
+    try:
+        return ANTIGRAVITY_LAUNCHER in plugin.read_text(encoding="utf-8-sig")
+    except OSError:
+        return False
 
 
 def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Path | None = None) -> dict:
@@ -246,6 +324,7 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
                 rule.parent.mkdir(parents=True, exist_ok=True)
                 rule.write_text(f"{MANAGED_RULE}\n# Universal Dev Kit\n\n- {pointer}\n", encoding="utf-8")
             files.append(str(rule))
+            files.extend(_sync_skills(kit, home / ".claude" / "skills", remove=remove))
         elif host == "codex":
             hooks_file = home / ".codex" / "hooks.json"
             _save(hooks_file, _hooks(_load(hooks_file), kit, host, remove))
@@ -261,16 +340,20 @@ def install(kit: Path, hosts: tuple[str, ...], *, remove: bool = False, home: Pa
             if _block(home / ".gemini" / "GEMINI.md", None):
                 files.append(str(home / ".gemini" / "GEMINI.md"))
         changed[host] = files
-    skill = home / ".agents" / "skills" / PLUGIN / "SKILL.md"
+
+    shared_root = home / ".agents" / "skills"
     if remove:
-        if (not _uses_shared_skill(home) and skill.is_file()
-                and (kit / "devkit.py").as_posix() in skill.read_text(encoding="utf-8")):
-            shutil.rmtree(skill.parent)
-    elif {"claude", "codex"} & set(hosts):
-        skill.parent.mkdir(parents=True, exist_ok=True)
-        skill.write_text(_skill(kit), encoding="utf-8")
-    return {"hosts": changed, "skill": str(skill) if skill.is_file() else None, "removed": remove,
-            "note": "Restart each app if hooks were newly installed."}
+        shared_skills = _sync_skills(kit, shared_root, remove=True) if not _uses_shared_skills(home) else []
+    else:
+        shared_skills = _sync_skills(kit, shared_root, remove=False)
+
+    return {
+        "hosts": changed,
+        "shared_skills": shared_skills,
+        "curated_skills": [name for name, *_ in CURATED_SKILLS],
+        "removed": remove,
+        "note": "Restart each app to load updated hooks and native skills.",
+    }
 
 
 def _installed_commands(home: Path) -> dict[str, dict[str, tuple[str, Path | None]]]:

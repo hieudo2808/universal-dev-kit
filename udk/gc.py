@@ -15,9 +15,10 @@ SWEEP_INTERVAL_SECONDS = 3600
 MAX_DIAGNOSTICS_LINES = 200
 MAX_CHECK_OUTPUT_BYTES = 32 * 1024
 
-LEGACY_REPO_DIRS = ("tasks", "holds", "checks", "evidence")
-LEGACY_REPO_FILES = ("state.json", "history.jsonl")
+LEGACY_REPO_DIRS = ("tasks", "holds", "checks", "evidence", "starters")
+LEGACY_REPO_FILES = ("state.json", "state.lock", "history.jsonl", "audit.jsonl", "notes.jsonl")
 LEGACY_HOME_DIRS = ("chats", "touched", "coordination", "turns")
+LEGACY_HOME_FILES = ("secret",)
 
 
 def home() -> Path:
@@ -97,16 +98,32 @@ def _should_sweep(stamp: Path, now: float) -> bool:
     return True
 
 
+def _purge_legacy_repo(rdir: Path) -> int:
+    """Immediately delete obsolete v1 artifacts (never created by v2)."""
+    removed = 0
+    for name in (*LEGACY_REPO_DIRS, *LEGACY_REPO_FILES):
+        removed += _remove_path(rdir / name)
+    for item in rdir.glob("*.reminder"):
+        removed += _remove_path(item)
+    return removed
+
+
+def _purge_legacy_home(base: Path) -> int:
+    removed = 0
+    for name in (*LEGACY_HOME_DIRS, *LEGACY_HOME_FILES):
+        removed += _remove_path(base / name)
+    return removed
+
+
 def sweep(root: Path | None = None, *, force: bool = False, now: float | None = None) -> dict:
-    """Prune expired turns, sessions, legacy v1 leftovers, and trim diagnostics."""
+    """Prune expired turns/sessions, immediately purge obsolete v1 leftovers, and trim diagnostics."""
     now = time.time() if now is None else now
     base = home()
     removed = {"home": 0, "repo": 0, "diagnostics_trimmed": False}
 
     if force or _should_sweep(base / ".last-gc", now):
         removed["home"] += _prune_old_files(base / "sessions", SESSION_TTL_SECONDS, now)
-        for legacy in LEGACY_HOME_DIRS:
-            removed["home"] += _prune_old_files(base / legacy, TURN_TTL_SECONDS, now)
+        removed["home"] += _purge_legacy_home(base)
         removed["diagnostics_trimmed"] = trim_diagnostics(base)
 
     if root is not None and (root / ".git").exists():
@@ -116,15 +133,7 @@ def sweep(root: Path | None = None, *, force: bool = False, now: float | None = 
             rdir = None
         if rdir is not None and rdir.is_dir() and (force or _should_sweep(rdir / ".last-gc", now)):
             removed["repo"] += _prune_old_files(rdir / "turns", TURN_TTL_SECONDS, now)
-            for legacy in LEGACY_REPO_DIRS:
-                removed["repo"] += _prune_old_files(rdir / legacy, TURN_TTL_SECONDS, now)
-            for item in rdir.glob("*.reminder"):
-                try:
-                    if now - item.stat().st_mtime > TURN_TTL_SECONDS:
-                        item.unlink(missing_ok=True)
-                        removed["repo"] += 1
-                except OSError:
-                    continue
+            removed["repo"] += _purge_legacy_repo(rdir)
 
     return removed
 
@@ -139,15 +148,15 @@ def clean(root: Path | None = None, *, include_home: bool = True) -> dict:
         except (bootstrap.BootstrapError, OSError):
             rdir = None
         if rdir is not None and rdir.is_dir():
-            for name in ("turns", "last-check.json", ".last-gc", *LEGACY_REPO_DIRS, *LEGACY_REPO_FILES):
+            for name in ("turns", "last-check.json", ".last-gc"):
                 removed["repo"] += _remove_path(rdir / name)
-            for item in rdir.glob("*.reminder"):
-                removed["repo"] += _remove_path(item)
+            removed["repo"] += _purge_legacy_repo(rdir)
 
     if include_home:
         base = home()
         if base.is_dir():
-            for name in ("sessions", ".last-gc", "diagnostics.jsonl", "diagnostics-shown.json", *LEGACY_HOME_DIRS):
+            for name in ("sessions", ".last-gc", "diagnostics.jsonl", "diagnostics-shown.json"):
                 removed["home"] += _remove_path(base / name)
+            removed["home"] += _purge_legacy_home(base)
 
     return removed
